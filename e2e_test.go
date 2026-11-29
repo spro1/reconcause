@@ -2,6 +2,7 @@ package reconcause_test
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -36,10 +37,12 @@ import (
 const (
 	annLoop    = "test/loop"    // reconciler bumps status on every run
 	annRequeue = "test/requeue" // reconciler returns RequeueAfter
+	annStale   = "test/stale"   // reconciler sends a no-op patch from a copy another writer just made stale
 )
 
 // testReconciler keeps a child ConfigMap and status.observedGeneration in sync.
-type testReconciler struct{ c client.Client }
+// other is a client of a different field manager, used to race the reconciler.
+type testReconciler struct{ c, other client.Client }
 
 func (r *testReconciler) Reconcile(ctx context.Context, req reconcile.Request) (reconcile.Result, error) {
 	var d appsv1.Deployment
@@ -56,6 +59,21 @@ func (r *testReconciler) Reconcile(ctx context.Context, req reconcile.Request) (
 		}
 	} else if err != nil {
 		return reconcile.Result{}, err
+	}
+
+	if d.Annotations[annStale] == "true" && child.Labels["stale"] != "done" {
+		stale := child.DeepCopy()
+		child.Labels = map[string]string{"stale": "done"}
+		if err := r.other.Update(ctx, child); err != nil { // another writer gets in first
+			return reconcile.Result{}, err
+		}
+		noop := stale.DeepCopy() // unlocked merge patch with nothing to change
+		if err := r.c.Patch(ctx, noop, client.MergeFrom(stale)); err != nil {
+			return reconcile.Result{}, err
+		}
+		if noop.ResourceVersion != child.ResourceVersion {
+			return reconcile.Result{}, fmt.Errorf("no-op patch got rv %s, want the other writer's %s", noop.ResourceVersion, child.ResourceVersion)
+		}
 	}
 
 	write := d.Status.ObservedGeneration != d.Generation
@@ -82,7 +100,7 @@ type harness struct {
 	done   chan error
 }
 
-func startManager(t *testing.T, cfg *rest.Config) *harness {
+func startManager(t *testing.T, cfg *rest.Config, other client.Client) *harness {
 	t.Helper()
 	mgr, err := ctrl.NewManager(cfg, ctrl.Options{
 		Scheme:     scheme.Scheme,
@@ -106,7 +124,7 @@ func startManager(t *testing.T, cfg *rest.Config) *harness {
 			func(_ context.Context, o client.Object) []reconcile.Request {
 				return []reconcile.Request{{NamespacedName: client.ObjectKeyFromObject(o)}}
 			}))).
-		Complete(tr.Reconciler(&testReconciler{c: tr.Client(mgr.GetClient())}))
+		Complete(tr.Reconciler(&testReconciler{c: tr.Client(mgr.GetClient()), other: other}))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -196,7 +214,7 @@ func TestEnvtest(t *testing.T) {
 		}
 	}
 
-	h := startManager(t, cfg)
+	h := startManager(t, cfg, k)
 	rec := h.rec
 	// Objects that exist before the watch starts arrive as InitialList; reconcile one
 	// first so "web" is seen as a real Create.
@@ -306,9 +324,26 @@ func TestEnvtest(t *testing.T) {
 		}
 	})
 
+	t.Run("stale no-op patch is not self", func(t *testing.T) {
+		rec.Reset(key)
+		patch(t, deploy, func() { deploy.Annotations = map[string]string{annStale: "true"} })
+		rec.EventuallySettled(t, key, 10*time.Second)
+		isTesterLabel := func(c reconcause.Cause) bool {
+			return c.Source.Kind == "ConfigMap" && c.Changed == reconcause.ChangedLabels && slices.Contains(c.Managers, "tester")
+		}
+		if !has(rec.Runs(key), isTesterLabel) {
+			t.Fatalf("tester's child edit not seen:\n%+v", rec.Runs(key))
+		}
+		if has(rec.Runs(key), func(c reconcause.Cause) bool { return isTesterLabel(c) && c.Self }) {
+			t.Error("another writer's edit marked self after the controller's no-op patch returned its resourceVersion")
+		}
+		patch(t, deploy, func() { delete(deploy.Annotations, annStale) })
+		rec.EventuallySettled(t, key, 10*time.Second)
+	})
+
 	t.Run("restart lists initial objects", func(t *testing.T) {
 		h.stop(t)
-		h2 := startManager(t, cfg)
+		h2 := startManager(t, cfg, k)
 		defer h2.stop(t)
 		h2.rec.EventuallySettled(t, key, 10*time.Second)
 		if c := h2.rec.Runs(key)[0].Causes; !slices.ContainsFunc(c, func(c reconcause.Cause) bool {

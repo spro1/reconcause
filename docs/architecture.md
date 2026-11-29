@@ -122,7 +122,15 @@ The client wrapper records `(uid, resourceVersion) → reconcileID` after a succ
 | `Update` / `Patch` of an object with a resourceVersion | the returned resourceVersion differs from the one sent |
 | `Update` / `Patch` without a resourceVersion (server-side apply, unconditional update) | never: a no-op cannot be told apart, so `FieldManager` covers these |
 
-`Update` with a resourceVersion is safe because the API server rejects it unless the object is still at that version. A plain `MergeFrom` patch is not locked: if the cached object was stale and the patch was a no-op, another writer's resourceVersion comes back and is recorded. `MergeFromWithOptimisticLock` avoids this.
+`Update` with a resourceVersion is safe because the API server rejects it unless the object is still at that version. A plain `MergeFrom` patch is not locked: if the cached object was stale and the patch was a no-op, another writer's resourceVersion comes back and is recorded.
+
+The match is therefore checked against the event's field managers when the Reconcile resolves it. The other writer's event names its own manager. If the event lists managers and this controller's is not among them, it is not ours. The controller's manager name comes from, in order:
+
+1. `client.FieldOwner` on the write itself
+2. `Options.FieldManager`
+3. the single manager on a `Create` response, which is the name the API server gives this client by default
+
+When the name is unknown, or the event lists no managers (managedFields times have 1-second resolution, so a repeat write within the same second shows no change), the match is trusted. `MergeFromWithOptimisticLock` avoids the case entirely. The envtest scenario `stale no-op patch is not self` reproduces this race against a real API server.
 
 Matching happens when the Reconcile **starts**, not when the event arrives: the watch event can reach the informer before the write call that caused it returns.
 
@@ -202,7 +210,7 @@ The per-reconcile log line is built only when `V(1)` is enabled. `Options.Disabl
 | Classification | table test, one row per rule |
 | Store | limits, TTL, pending requeue rules, chain depth, concurrency under `-race` |
 | Wrappers | priority preserved through `Watches`, record-before-enqueue, owner keys (namespaced and cluster-scoped), panic path, no-op writes, subresource writes |
-| Integration | envtest with a real API server: create, spec change, child change, `Watches`, `RequeueAfter`, self loop, restart (initial list) |
+| Integration | envtest with a real API server: create, spec change, child change, `Watches`, `RequeueAfter`, self loop, stale no-op patch, restart (initial list) |
 | OTel | span per Reconcile with cause events, via `tracetest` |
 
 CI runs the whole suite against controller-runtime v0.22, v0.23, v0.24 and v0.25. v0.22 defaults to the legacy queue, so that job also covers the non-priority queue path. Older releases lack `CreateEvent.IsInInitialList` (v0.20) or have an incompatible `AddOpts.Priority` type in tests (v0.21).

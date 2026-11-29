@@ -312,3 +312,7 @@ Reconcile(ctx, req):
 | CI 토큰 권한, 액션과 도구가 태그나 브랜치로만 지정됨 | `permissions: contents: read`, 액션 SHA 고정, setup-envtest 의사 버전 고정, `persist-credentials: false`, Go는 go.mod의 최소 버전 |
 | 큐에서 TTL보다 오래 기다린 키의 원인이 소리 없이 사라짐 | `dropped_total{reason="ttl"}`로 셈 |
 | `AddAfter`는 호출 시점에 기록함 | `shortcut:` 주석과 문서 한계로 남김 |
+
+## 12. 잠금 없는 패치의 경쟁 조건 (2026-11-29)
+
+11절에서 한계로 남긴 경우를 좁혔습니다. 오래된 사본으로 보낸 잠금 없는 패치가 아무것도 바꾸지 않으면, 다른 쓴 쪽의 resourceVersion을 돌려받습니다. 이제 판정할 때 이벤트의 변경 manager에 이 컨트롤러의 이름이 없으면 일치를 무시합니다. 이름은 쓰기의 `client.FieldOwner`, `Options.FieldManager`, 자기 `Create` 응답 순서로 얻습니다. 이름을 모르거나 다른 쪽 쓰기가 1초 안의 반복이라 managedFields 변화가 없을 때만 남습니다. envtest로 재현했고, 이 확인을 끄면 그 테스트가 실패하는 것도 확인했습니다.

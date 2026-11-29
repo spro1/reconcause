@@ -94,7 +94,7 @@ func NewTyped[R comparable](o Options) *TypedTracker[R] {
 	if o.LoopWindow <= 0 {
 		o.LoopWindow = time.Minute
 	}
-	t := &TypedTracker[R]{opts: o, self: newSelfWrites(o.SelfWrites)}
+	t := &TypedTracker[R]{opts: o, self: newSelfWrites(o.SelfWrites, o.FieldManager)}
 	t.store = newStore[R](o.MaxCausesPerKey, o.MaxKeys, o.TTL, func(reason string) {
 		droppedTotal.WithLabelValues(o.Controller, reason).Inc()
 	})
@@ -208,7 +208,7 @@ func (t *TypedTracker[R]) resolveSelf(c *Cause) {
 	if c.Kind != KindEvent || c.rv == "" {
 		return
 	}
-	if id, ok := t.self.lookup(c.uid, c.rv); ok {
+	if id, ok := t.self.isSelf(c.uid, c.rv, c.Managers); ok {
 		c.Self, c.SelfReconcileID = true, id
 		return
 	}

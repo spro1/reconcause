@@ -80,7 +80,7 @@ Set `rec.IgnoreRetries = true` to leave conflict retries (runs caused only by `E
 
 - `Managers` comes from `metadata.managedFields` timestamps, which have 1-second resolution. A second write by the same manager within the same second is not attributed. Caches using `TransformStripManagedFields` get no managers.
 - Objects without `metadata.generation` (e.g. ConfigMap) leave `Changed` empty for data changes: spec and status can't be told apart cheaply.
-- A `Patch` without optimistic lock on a stale object that turns out to be a no-op returns the current resourceVersion, possibly another writer's, and that event is then marked `Self`. Use `client.MergeFromWithOptimisticLock` where this matters.
+- A no-op `Patch` without optimistic lock on a stale object returns the current resourceVersion, which may be another writer's. The match is then rejected when that event's field managers do not include this controller's. The controller's manager name comes from `client.FieldOwner` on the write, `Options.FieldManager`, or the controller's own `Create` responses. The check cannot help when that name is unknown, or when the other write shows no managedFields change (a repeat within the same second). `client.MergeFromWithOptimisticLock` avoids the case entirely.
 - Handlers that enqueue with `AddAfter` record the cause immediately; a run before the delay consumes it and the delayed run shows `Unknown`.
 - `Apply` (server-side apply configurations) and `Delete` through `tr.Client` are not recorded: their echoes are not `Self` unless the `FieldManager` guess catches them. The wrapped client does not implement `client.WithWatch`.
 - Without `tr.Client`, loop detection chains each guessed self-triggered run to the previous run of the same key.

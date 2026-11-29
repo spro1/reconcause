@@ -134,7 +134,7 @@ func TestReconcilerCausesAndResults(t *testing.T) {
 
 func TestSelfDetection(t *testing.T) {
 	tr := New(Options{Controller: "test", Scheme: scheme.Scheme, FieldManager: "me"})
-	tr.self.add(writeKey{"u", "5"}, "rid-1")
+	tr.self.add(writeKey{"u", "5"}, write{id: "rid-1"})
 
 	c := Cause{Kind: KindEvent, uid: "u", rv: "5"}
 	tr.resolveSelf(&c)
@@ -154,17 +154,17 @@ func TestSelfDetection(t *testing.T) {
 }
 
 func TestNoteOutsideReconcileIsIgnored(t *testing.T) {
-	w := newSelfWrites(2)
-	_ = w.note(context.Background(), &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{UID: "u", ResourceVersion: "1"}}, "", nil)
+	w := newSelfWrites(2, "")
+	_ = w.note(context.Background(), &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{UID: "u", ResourceVersion: "1"}}, "", "", nil)
 	if len(w.m) != 0 {
 		t.Fatal("a write without a reconcileID must not be recorded")
 	}
 }
 
 func TestSelfWritesEviction(t *testing.T) {
-	w := newSelfWrites(2)
+	w := newSelfWrites(2, "")
 	for _, rv := range []string{"1", "2", "3"} {
-		w.add(writeKey{"u", rv}, "r")
+		w.add(writeKey{"u", rv}, write{id: "r"})
 	}
 	if _, ok := w.lookup("u", "1"); ok {
 		t.Fatal("oldest write not evicted")
@@ -203,28 +203,28 @@ func BenchmarkPredicateUpdate(b *testing.B) {
 }
 
 func TestNoopWriteIsNotSelf(t *testing.T) {
-	w := newSelfWrites(4)
+	w := newSelfWrites(4, "")
 	w.idFrom = func(context.Context) types.UID { return "rid" }
 	obj := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{UID: "u", ResourceVersion: "5"}}
-	_ = w.note(context.Background(), obj, "5", nil) // server returned the same rv: nothing changed
+	_ = w.note(context.Background(), obj, "5", "", nil) // server returned the same rv: nothing changed
 	if _, ok := w.lookup("u", "5"); ok {
 		t.Fatal("no-op write recorded; another writer's event would be marked self")
 	}
-	_ = w.note(context.Background(), obj, "4", nil)
+	_ = w.note(context.Background(), obj, "4", "", nil)
 	if _, ok := w.lookup("u", "5"); !ok {
 		t.Fatal("real write not recorded")
 	}
-	_ = w.note(context.Background(), &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{UID: "u", ResourceVersion: "6"}}, "5", errors.New("conflict"))
+	_ = w.note(context.Background(), &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{UID: "u", ResourceVersion: "6"}}, "5", "", errors.New("conflict"))
 	if _, ok := w.lookup("u", "6"); ok {
 		t.Fatal("failed write recorded")
 	}
 	// Server-side apply and unconditional writes carry no resourceVersion: a no-op returns
 	// whoever wrote last, so such writes cannot be attributed and must not be recorded.
-	_ = w.note(context.Background(), &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{UID: "u", ResourceVersion: "215"}}, "", nil)
+	_ = w.note(context.Background(), &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{UID: "u", ResourceVersion: "215"}}, "", "", nil)
 	if _, ok := w.lookup("u", "215"); ok {
 		t.Fatal("write without a base resourceVersion recorded")
 	}
-	_ = w.note(context.Background(), &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{UID: "n", ResourceVersion: "1"}}, created, nil)
+	_ = w.note(context.Background(), &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{UID: "n", ResourceVersion: "1"}}, created, "", nil)
 	if _, ok := w.lookup("n", "1"); !ok {
 		t.Fatal("create not recorded")
 	}
@@ -389,5 +389,57 @@ func TestLoopWarningEvent(t *testing.T) {
 	tr.report(context.Background(), key, []Cause{{Kind: KindEvent, Self: true}}, 1, 0, true, true)
 	if len(rec.Events) != 0 {
 		t.Fatal("event emitted for an object without kind")
+	}
+}
+
+// lookup is isSelf without the field-manager check, for tests of the record itself.
+func (w *selfWrites) lookup(uid types.UID, rv string) (types.UID, bool) {
+	return w.isSelf(uid, rv, nil)
+}
+
+func TestIsSelfRejectsAnotherManagersEvent(t *testing.T) {
+	w := newSelfWrites(4, "")
+	w.add(writeKey{"u", "215"}, write{id: "rid", manager: "me"})
+	for _, tc := range []struct {
+		managers []string
+		self     bool
+	}{
+		{[]string{"me"}, true},
+		{nil, true}, // same-second repeat: managedFields show no change, trust the match
+		{[]string{"kubectl"}, false},
+		{[]string{"kubectl", "me"}, true},
+	} {
+		if _, got := w.isSelf("u", "215", tc.managers); got != tc.self {
+			t.Errorf("managers %v: self=%v, want %v", tc.managers, got, tc.self)
+		}
+	}
+}
+
+func TestManagerNameSources(t *testing.T) {
+	learnFrom := func(managers ...string) *corev1.ConfigMap {
+		o := &corev1.ConfigMap{}
+		for _, m := range managers {
+			o.ManagedFields = append(o.ManagedFields, metav1.ManagedFieldsEntry{Manager: m})
+		}
+		return o
+	}
+	w := newSelfWrites(4, "")
+	if w.manager("") != "" {
+		t.Fatal("unknown manager must stay empty")
+	}
+	w.learn(learnFrom("a", "b")) // ambiguous: not learned
+	if w.manager("") != "" {
+		t.Fatal("learned from an object with two managers")
+	}
+	w.learn(learnFrom("op", "op"))
+	w.learn(learnFrom("later"))
+	if got := w.manager(""); got != "op" {
+		t.Fatalf("learned %q, want the first unambiguous manager", got)
+	}
+	if got := newSelfWrites(4, "configured").manager(""); got != "configured" {
+		t.Fatalf("Options.FieldManager not used: %q", got)
+	}
+	if got := w.manager("per-call"); got != "per-call" {
+		t.Fatalf("per-call field owner not preferred: %q", got)
 	}
 }

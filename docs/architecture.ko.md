@@ -122,7 +122,15 @@ client 래퍼는 `Create`, `Update`, `Patch`(`Status()`, `SubResource()` 경유 
 | resourceVersion을 가진 오브젝트의 `Update` / `Patch` | 돌려받은 resourceVersion이 보낸 값과 다를 때 |
 | resourceVersion 없는 `Update` / `Patch` (server-side apply, 무조건 Update) | 기록하지 않음. 아무것도 바꾸지 않은 쓰기와 구별할 수 없으므로 `FieldManager` 추정에 맡김 |
 
-resourceVersion을 가진 `Update`는 오브젝트가 아직 그 버전일 때만 API 서버가 받아 주므로 안전합니다. 일반 `MergeFrom` 패치는 잠금이 없습니다. 캐시의 오브젝트가 오래됐고 패치가 아무것도 바꾸지 않았다면, 다른 쓴 쪽의 resourceVersion을 돌려받아 기록하게 됩니다. `MergeFromWithOptimisticLock`을 쓰면 피할 수 있습니다.
+resourceVersion을 가진 `Update`는 오브젝트가 아직 그 버전일 때만 API 서버가 받아 주므로 안전합니다. 일반 `MergeFrom` 패치는 잠금이 없습니다. 캐시의 오브젝트가 오래됐고 패치가 아무것도 바꾸지 않았다면, 다른 쓴 쪽의 resourceVersion을 돌려받아 기록하게 됩니다.
+
+그래서 Reconcile이 일치를 판정할 때 이벤트의 변경 manager로 한 번 더 확인합니다. 다른 쓴 쪽의 이벤트에는 그쪽 manager 이름이 찍힙니다. 이벤트에 manager가 있는데 이 컨트롤러의 이름이 없으면 우리 쓰기가 아닙니다. 컨트롤러의 manager 이름은 다음 순서로 정합니다.
+
+1. 그 쓰기에 넘긴 `client.FieldOwner`
+2. `Options.FieldManager`
+3. `Create` 응답에 찍힌 유일한 manager (API 서버가 이 client에 기본으로 붙이는 이름)
+
+이름을 모르거나 이벤트에 manager가 없으면(managedFields 시각은 초 단위라 1초 안의 반복 쓰기는 변화가 안 보임) 일치를 믿습니다. `MergeFromWithOptimisticLock`을 쓰면 이 경우가 아예 생기지 않습니다. envtest 시나리오 `stale no-op patch is not self`가 실제 API 서버에서 이 경쟁을 재현합니다.
 
 대조는 이벤트가 도착할 때가 아니라 Reconcile이 **시작할 때** 합니다. watch 이벤트가 그것을 만든 쓰기 호출의 응답보다 먼저 informer에 도착할 수 있기 때문입니다.
 
@@ -202,7 +210,7 @@ Reconcile마다 남기는 로그 문자열은 `V(1)`이 켜졌을 때만 만듭�
 | 분류 | 규칙마다 한 줄인 테이블 테스트 |
 | store | 상한, TTL, 대기 requeue 규칙, 체인 깊이, `-race` 동시성 |
 | 래퍼 | `Watches`에서 우선순위 유지, 큐에 넣기 전 기록, 소유자 키(네임스페이스 범위와 클러스터 범위), panic 경로, 아무것도 바꾸지 않은 쓰기, 서브리소스 쓰기 |
-| 통합 | 실제 API 서버를 띄우는 envtest: 생성, spec 변경, 자식 변경, `Watches`, `RequeueAfter`, 자기 루프, 재시작(초기 목록) |
+| 통합 | 실제 API 서버를 띄우는 envtest: 생성, spec 변경, 자식 변경, `Watches`, `RequeueAfter`, 자기 루프, 오래된 사본의 무변경 패치, 재시작(초기 목록) |
 | OTel | `tracetest`로 Reconcile마다 span과 원인 이벤트 확인 |
 
 CI는 controller-runtime v0.22, v0.23, v0.24, v0.25에서 전체 테스트를 돌립니다. v0.22는 옛 큐가 기본값이라 그 작업이 우선순위 큐가 아닌 경로도 확인합니다. 그보다 옛 버전은 `CreateEvent.IsInInitialList`가 없거나(v0.20), 테스트에서 `AddOpts.Priority` 타입이 맞지 않습니다(v0.21).

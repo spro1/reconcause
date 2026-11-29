@@ -80,7 +80,7 @@ rec.ExpectNoSelfLoop(t, key)
 
 - `Managers`는 `metadata.managedFields`의 시각으로 알아내는데, 이 시각은 초 단위입니다. 같은 manager가 1초 안에 다시 쓰면 그 쓰기는 귀속되지 않습니다. `TransformStripManagedFields`를 건 캐시에서는 manager 정보가 없습니다.
 - `metadata.generation`이 없는 오브젝트(예: ConfigMap)는 데이터가 바뀌어도 `Changed`가 비어 있습니다. spec과 status를 싸게 구분할 방법이 없습니다.
-- 낙관적 잠금 없이 오래된 오브젝트로 한 `Patch`가 아무것도 바꾸지 않았다면, 현재 resourceVersion(다른 쓴 쪽의 것일 수 있음)을 돌려받고 그 이벤트가 `Self`로 표시됩니다. 중요하다면 `client.MergeFromWithOptimisticLock`을 쓰세요.
+- 낙관적 잠금 없이 오래된 오브젝트로 한 `Patch`가 아무것도 바꾸지 않았다면, 현재 resourceVersion을 돌려받는데 이 값은 다른 쓴 쪽의 것일 수 있습니다. 그 이벤트의 변경 manager에 이 컨트롤러의 이름이 없으면 일치를 무시합니다. 컨트롤러의 manager 이름은 쓰기에 넘긴 `client.FieldOwner`, `Options.FieldManager`, 또는 컨트롤러 자신의 `Create` 응답에서 얻습니다. 이름을 모르거나, 다른 쪽 쓰기가 managedFields 변화를 남기지 않았다면(1초 안의 반복 쓰기) 이 확인이 소용없습니다. `client.MergeFromWithOptimisticLock`을 쓰면 이 경우가 아예 생기지 않습니다.
 - `AddAfter`로 큐에 넣는 핸들러는 원인을 즉시 기록합니다. 지연 시간 전에 돈 run이 그 원인을 소비하고, 지연된 run은 `Unknown`으로 보입니다.
 - `tr.Client`를 거친 `Apply`(server-side apply configuration)와 `Delete`는 기록하지 않습니다. 그 메아리는 `FieldManager` 추정에 걸리지 않으면 `Self`가 아닙니다. 감싼 client는 `client.WithWatch`를 구현하지 않습니다.
 - `tr.Client` 없이는, 추정된 자기 유발 run을 같은 키의 직전 run에 이어 붙여 루프를 판정합니다.
