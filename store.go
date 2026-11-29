@@ -114,7 +114,7 @@ func maxTime(a, b time.Time) time.Time {
 
 // take removes and returns the causes for key: the pending one first, then events in arrival order.
 //
-// The priority queue (default since controller-runtime v0.20) merges a pending
+// The priority queue (default since controller-runtime v0.23) merges a pending
 // requeue with any event for the same key, so the next Reconcile always consumes it.
 // It is listed only when it is due or nothing else explains the run.
 // shortcut: with the legacy queue a RequeueAfter timer still fires after an earlier

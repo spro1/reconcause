@@ -1,5 +1,7 @@
 # reconcause
 
+**English** | [한국어](README.ko.md)
+
 Tells a [controller-runtime](https://github.com/kubernetes-sigs/controller-runtime) Reconciler **why it was called**: which object, which event, which part changed, who changed it, and whether it was the controller's own write echoing back. All of that shows up in logs, Prometheus metrics and test assertions, and you don't change your Reconcile code.
 
 ```
@@ -10,6 +12,8 @@ reconcile loop detected: each reconcile was triggered only by the previous one's
 ```
 
 Causes are for observation only. Do not branch reconcile logic on them: reconcile must stay level-triggered.
+
+How it works inside: [docs/architecture.md](docs/architecture.md).
 
 ## Usage
 
