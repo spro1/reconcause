@@ -67,6 +67,9 @@ func (s *store[R]) sweep(now time.Time) {
 	s.lastSweep = now
 	for k, e := range s.keys {
 		if now.Sub(e.touched) > s.ttl {
+			if len(e.causes) > 0 { // still queued: the key waited longer than TTL
+				s.onDrop("ttl")
+			}
 			delete(s.keys, k)
 		}
 	}

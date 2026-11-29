@@ -114,7 +114,15 @@ controller-runtime (v0.23+) uses a priority queue by default, and its handlers t
 
 ## 5. Self-trigger detection
 
-The client wrapper records `(uid, resourceVersion) → reconcileID` after a successful `Create`, `Update`, `Patch` (also through `Status()` and `SubResource()`), but only when the resourceVersion **changed**. A no-op write returns the old resourceVersion, which belongs to whoever wrote last; recording it would mark their event as ours.
+The client wrapper records `(uid, resourceVersion) → reconcileID` after a successful `Create`, `Update`, `Patch` (also through `Status()` and `SubResource()`), but only when the write provably produced that resourceVersion. A no-op write returns the current resourceVersion, which belongs to whoever wrote last; recording it would mark their event as ours. So:
+
+| Write | Recorded when |
+|---|---|
+| `Create` | always (on success) |
+| `Update` / `Patch` of an object with a resourceVersion | the returned resourceVersion differs from the one sent |
+| `Update` / `Patch` without a resourceVersion (server-side apply, unconditional update) | never: a no-op cannot be told apart, so `FieldManager` covers these |
+
+`Update` with a resourceVersion is safe because the API server rejects it unless the object is still at that version. A plain `MergeFrom` patch is not locked: if the cached object was stale and the patch was a no-op, another writer's resourceVersion comes back and is recorded. `MergeFromWithOptimisticLock` avoids this.
 
 Matching happens when the Reconcile **starts**, not when the event arrives: the watch event can reach the informer before the write call that caused it returns.
 
@@ -131,7 +139,7 @@ flowchart LR
     A["run A<br/>user edit<br/>depth 0"] -->|writes status| B["run B<br/>self<br/>depth 1"]
     A -->|creates child| B2["run B'<br/>self<br/>depth 1"]
     B -->|writes again| C["run C<br/>self<br/>depth 2"]
-    C -->|writes again| D["run D<br/>self<br/>depth 3 = threshold → warn"]
+    C -->|writes again| D["run D<br/>self<br/>depth 3 = LoopThreshold<br/>(3 here, default 5) → warn"]
 ```
 
 - A run whose causes are all `Self` gets depth = 1 + the deepest run that made those writes (looked up by `SelfReconcileID` in the last 8 runs of the key). Guessed causes have no writer ID and chain to the previous run of the key.
@@ -159,8 +167,9 @@ The priority queue keeps one item per key and uses the earliest ready time, so a
 | Bound | Default | On overflow |
 |---|---|---|
 | causes per key | 16 | oldest dropped, `dropped_total{reason="max_causes"}`, count shown in the log |
+| queue wait | TTL | causes of a key still waiting in the queue after TTL are dropped, `dropped_total{reason="ttl"}`; keep TTL above the worst queue wait |
 | keys | 100,000 | new key not recorded, `dropped_total{reason="max_keys"}` |
-| TTL | 10 min after the key's last Reconcile | entry deleted |
+| TTL | 10 min after the key's last Reconcile; a pending requeue keeps it until its due time, or one more TTL when the delay is unknown (error retry, `Requeue`) | entry deleted |
 | remembered writes | 4096 | oldest evicted |
 | chain memory | 8 runs per key | oldest forgotten |
 
@@ -171,7 +180,7 @@ TTL is measured from the last Reconcile (or the pending requeue's due time), not
 - Predicates and handlers run on informer goroutines; the Reconciler wrapper and client wrapper run on workers.
 - `store` and `selfWrites` each use one mutex. Critical sections are map lookups and small slice operations.
 - The GVK cache is a `sync.Map`. Subscribers are copied under a mutex before being called.
-- `From(ctx)` returns a copy, so a Reconciler cannot change what subscribers see.
+- The context holds a shallow copy of the causes, so a Reconciler cannot reorder or replace what subscribers see. Treat `Managers` as read-only: its slices are shared.
 - Everything is tested with `-race`, including a concurrent store test.
 
 ## 10. Performance
@@ -202,6 +211,7 @@ CI runs the whole suite against controller-runtime v0.22, v0.23, v0.24 and v0.25
 
 See the README [Limits](../README.md#limits) section. The two that follow from the architecture:
 
+- Handlers that call `AddAfter` record the cause at call time, so a run before the delay consumes it and the delayed run shows `Unknown`.
 - Causes are matched to runs by key, not by queue item. If a worker picks up the key between the store write and `Add`, the event lands in that run and the extra run it causes shows as `Unknown`.
 - With the legacy (non-priority) queue, a `RequeueAfter` timer that fires after an earlier event-driven run shows as `Unknown`. A queue wrapper that watches `AddWithOpts` would fix this; it was left out to avoid replacing the controller's queue.
 

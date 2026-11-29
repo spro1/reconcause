@@ -4,6 +4,7 @@
 - 상태: 초안 (코드 작성 전)
 - 목표: controller-runtime 기반 오퍼레이터에서 "이 Reconcile이 왜 불렸는가"를 로그, 메트릭, 테스트 단언으로 알려주는 Go 라이브러리
 - 진행 중인 다른 프로젝트와는 독립된 새 저장소
+- 이 문서는 코드 작성 전 초안입니다. 구현과 달라진 점은 [reconcause-impl.md](reconcause-impl.md) 3, 8, 9, 10절에, 현재 구조는 [architecture.ko.md](architecture.ko.md)에 있습니다.
 
 ## 0. 먼저 알아야 할 것: 직접 경쟁자가 있습니다
 

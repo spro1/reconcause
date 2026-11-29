@@ -3,6 +3,7 @@ package reconcause
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -13,6 +14,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/kubernetes/scheme"
+	"k8s.io/client-go/tools/events"
 	"k8s.io/client-go/util/workqueue"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
@@ -216,6 +218,16 @@ func TestNoopWriteIsNotSelf(t *testing.T) {
 	if _, ok := w.lookup("u", "6"); ok {
 		t.Fatal("failed write recorded")
 	}
+	// Server-side apply and unconditional writes carry no resourceVersion: a no-op returns
+	// whoever wrote last, so such writes cannot be attributed and must not be recorded.
+	_ = w.note(context.Background(), &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{UID: "u", ResourceVersion: "215"}}, "", nil)
+	if _, ok := w.lookup("u", "215"); ok {
+		t.Fatal("write without a base resourceVersion recorded")
+	}
+	_ = w.note(context.Background(), &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{UID: "n", ResourceVersion: "1"}}, created, nil)
+	if _, ok := w.lookup("n", "1"); !ok {
+		t.Fatal("create not recorded")
+	}
 }
 
 func TestClientRecordsStatusAndSubResourceWrites(t *testing.T) {
@@ -300,5 +312,82 @@ func TestFromReturnsACopy(t *testing.T) {
 func TestLoopThresholdMinimum(t *testing.T) {
 	if tr := New(Options{Controller: "t", Scheme: scheme.Scheme, LoopThreshold: 1}); tr.opts.LoopThreshold != 2 {
 		t.Fatalf("threshold %d", tr.opts.LoopThreshold)
+	}
+}
+
+func TestClientSkipsWriteWithoutResourceVersion(t *testing.T) {
+	tr := newTestTracker()
+	tr.self.idFrom = func(context.Context) types.UID { return "rid" }
+	c := tr.Client(fake.NewClientBuilder().WithScheme(scheme.Scheme).Build())
+	ctx := context.Background()
+	cm := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: "c", Namespace: "ns"}}
+	if err := c.Create(ctx, cm); err != nil {
+		t.Fatal(err)
+	}
+	blind := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: "c", Namespace: "ns"}, Data: map[string]string{"a": "b"}}
+	if err := c.Patch(ctx, blind, client.MergeFrom(&corev1.ConfigMap{})); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := tr.self.lookup(blind.UID, blind.ResourceVersion); ok {
+		t.Fatal("patch of an object without resourceVersion recorded")
+	}
+}
+
+// errMapper fails until ready is set, like a CRD installed after the manager starts.
+type errMapper struct {
+	meta.RESTMapper
+	ready *bool
+}
+
+func (m errMapper) RESTMapping(gk schema.GroupKind, v ...string) (*meta.RESTMapping, error) {
+	if !*m.ready {
+		return nil, errors.New("no match")
+	}
+	return m.RESTMapper.RESTMapping(gk, v...)
+}
+
+func TestNamespacedFuncRetriesUntilMapped(t *testing.T) {
+	ready := false
+	f := namespacedFunc(errMapper{testMapper(), &ready}, corev1.SchemeGroupVersion.WithKind("Node"))
+	if !f() {
+		t.Fatal("unknown scope must assume namespaced")
+	}
+	ready = true
+	if f() {
+		t.Fatal("cluster-scoped Node not detected once the mapper answers")
+	}
+	ready = false
+	if f() {
+		t.Fatal("answer not cached")
+	}
+}
+
+func TestLoopWarningEvent(t *testing.T) {
+	rec := events.NewFakeRecorder(4)
+	tr := New(Options{Controller: "test", Scheme: scheme.Scheme, LoopThreshold: 2, Recorder: rec})
+	self := func(id types.UID, obj types.NamespacedName) Cause {
+		return Cause{Kind: KindEvent, Self: true, SelfReconcileID: id, Object: obj,
+			Source: appsv1.SchemeGroupVersion.WithKind("Deployment")}
+	}
+	child := types.NamespacedName{Namespace: "ns", Name: "child"}
+	// run "" (event) -> run a (self, depth 1) -> run b (self, depth 2 = threshold)
+	tr.store.selfDepth(key, "r0", nil, false, time.Now(), time.Minute)
+	tr.store.selfDepth(key, "r1", []Cause{self("r0", child)}, true, time.Now(), time.Minute)
+	causes := []Cause{self("r1", child), self("r1", key.NamespacedName)}
+	d := tr.store.selfDepth(key, "r2", causes, true, time.Now(), time.Minute)
+	tr.report(context.Background(), key, causes, 2, 0, true, d == tr.opts.LoopThreshold)
+	select {
+	case e := <-rec.Events:
+		if !strings.Contains(e, "ReconcileLoop") {
+			t.Fatalf("event %q", e)
+		}
+	default:
+		t.Fatal("no loop warning event")
+	}
+
+	// A cause without GVK cannot be referenced: no event, no panic.
+	tr.report(context.Background(), key, []Cause{{Kind: KindEvent, Self: true}}, 1, 0, true, true)
+	if len(rec.Events) != 0 {
+		t.Fatal("event emitted for an object without kind")
 	}
 }

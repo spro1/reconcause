@@ -48,7 +48,7 @@ err := ctrl.NewControllerManagedBy(mgr).
 | `RequeueAfter`, `Requeue`, `ErrorRetry` | the previous Reconcile's result |
 | `Unknown` | enqueued by something not tracked (channel source, untracked watch) |
 
-`Self` is true when the event's resourceVersion matches a write made through `tr.Client` inside a Reconcile. Without the client wrapper, set `Options.FieldManager`, and a change made only by that manager is marked `Self` with `SelfGuess`.
+`Self` is true when the event's resourceVersion matches a write made through `tr.Client` inside a Reconcile. Only writes that provably produced that resourceVersion count: `Create`, and `Update`/`Patch` of an object that carries a resourceVersion. A write without one (server-side apply, unconditional update) cannot be told apart from a no-op, so it is not recorded. For those, and when not using the client wrapper, set `Options.FieldManager`: a change made only by that manager is marked `Self` with `SelfGuess`.
 
 A **loop** is a chain of reconciles where each one was triggered only by the previous one's writes. A single status-write echo is normal and does not count. Two echoes of one run's writes are not a loop either.
 
@@ -78,10 +78,12 @@ rec.ExpectNoSelfLoop(t, key)
 
 - `Managers` comes from `metadata.managedFields` timestamps, which have 1-second resolution. A second write by the same manager within the same second is not attributed. Caches using `TransformStripManagedFields` get no managers.
 - Objects without `metadata.generation` (e.g. ConfigMap) leave `Changed` empty for data changes: spec and status can't be told apart cheaply.
+- A `Patch` without optimistic lock on a stale object that turns out to be a no-op returns the current resourceVersion, possibly another writer's, and that event is then marked `Self`. Use `client.MergeFromWithOptimisticLock` where this matters.
+- Handlers that enqueue with `AddAfter` record the cause immediately; a run before the delay consumes it and the delayed run shows `Unknown`.
 - `Apply` (server-side apply configurations) and `Delete` through `tr.Client` are not recorded: their echoes are not `Self` unless the `FieldManager` guess catches them. The wrapped client does not implement `client.WithWatch`.
 - Without `tr.Client`, loop detection chains each guessed self-triggered run to the previous run of the same key.
 - An event recorded while its key is already being picked up by a worker can land in that run, and the extra run it causes then shows as `Unknown`.
-- Recorded causes expire TTL after the key's last Reconcile, so standby replicas (`EnableWarmup`) or keys never reconciled do not grow memory beyond one TTL of events.
+- Recorded causes expire TTL after the key's last Reconcile (an error retry or `Requeue`, whose delay is unknown, gets one more TTL), so standby replicas (`EnableWarmup`) or keys never reconciled do not grow memory beyond one TTL of events.
 - With the priority queue (the default), an event arriving while a `RequeueAfter` is pending merges with it, so the requeue is not listed. With the legacy queue the later timer run shows as `Unknown`.
 - `Owns` follows the controller owner reference only. With `builder.MatchEveryOwner`, use `Watches(obj, tr.Handler(handler.EnqueueRequestForOwner(...)))`.
 - Memory is bounded: 16 causes per key, 100k keys, 10 min TTL, 4096 remembered writes (all configurable). `Options.Disabled` turns every wrapper into a pass-through.
@@ -93,6 +95,8 @@ Tested with controller-runtime v0.22 – v0.25. The library compiles from v0.21.
 The `github.com/spro1/reconcause/otel` module (separate `go.mod`, so the main module has no OpenTelemetry dependency) starts a `reconcile` span with one event per cause:
 
 ```go
+import reconcauseotel "github.com/spro1/reconcause/otel"
+
 Complete(tr.Reconciler(reconcauseotel.Reconciler(r, nil))) // nil = global TracerProvider
 ```
 

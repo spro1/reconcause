@@ -114,7 +114,15 @@ controller-runtime(v0.23 이상)은 기본으로 우선순위 큐를 씁니다. 
 
 ## 5. 자기 유발 판별
 
-client 래퍼는 `Create`, `Update`, `Patch`(`Status()`, `SubResource()` 경유 포함)가 성공하면 `(uid, resourceVersion) → reconcileID`를 기록합니다. 단, resourceVersion이 **바뀐 경우에만** 기록합니다. 아무것도 바꾸지 않은 쓰기는 기존 resourceVersion을 돌려받는데, 그 값은 마지막으로 쓴 다른 사람의 것이라 기록하면 그 사람의 이벤트를 우리 것으로 표시하게 됩니다.
+client 래퍼는 `Create`, `Update`, `Patch`(`Status()`, `SubResource()` 경유 포함)가 성공하면 `(uid, resourceVersion) → reconcileID`를 기록합니다. 단, 그 resourceVersion을 이번 쓰기가 만들었다고 **증명할 수 있을 때만** 기록합니다. 아무것도 바꾸지 않은 쓰기는 현재 resourceVersion을 돌려받는데, 그 값은 마지막으로 쓴 쪽의 것이라, 기록하면 그 쓰기의 이벤트를 이번 쓰기가 만든 것으로 잘못 표시하게 됩니다. 그래서 규칙은 다음과 같습니다.
+
+| 쓰기 | 기록하는 경우 |
+|---|---|
+| `Create` | 성공하면 항상 |
+| resourceVersion을 가진 오브젝트의 `Update` / `Patch` | 돌려받은 resourceVersion이 보낸 값과 다를 때 |
+| resourceVersion 없는 `Update` / `Patch` (server-side apply, 무조건 Update) | 기록하지 않음. 아무것도 바꾸지 않은 쓰기와 구별할 수 없으므로 `FieldManager` 추정에 맡김 |
+
+resourceVersion을 가진 `Update`는 오브젝트가 아직 그 버전일 때만 API 서버가 받아 주므로 안전합니다. 일반 `MergeFrom` 패치는 잠금이 없습니다. 캐시의 오브젝트가 오래됐고 패치가 아무것도 바꾸지 않았다면, 다른 쓴 쪽의 resourceVersion을 돌려받아 기록하게 됩니다. `MergeFromWithOptimisticLock`을 쓰면 피할 수 있습니다.
 
 대조는 이벤트가 도착할 때가 아니라 Reconcile이 **시작할 때** 합니다. watch 이벤트가 그것을 만든 쓰기 호출의 응답보다 먼저 informer에 도착할 수 있기 때문입니다.
 
@@ -131,7 +139,7 @@ flowchart LR
     A["run A<br/>사용자 수정<br/>깊이 0"] -->|status 씀| B["run B<br/>self<br/>깊이 1"]
     A -->|자식 생성| B2["run B'<br/>self<br/>깊이 1"]
     B -->|또 씀| C["run C<br/>self<br/>깊이 2"]
-    C -->|또 씀| D["run D<br/>self<br/>깊이 3 = 임계값 → 경고"]
+    C -->|또 씀| D["run D<br/>self<br/>깊이 3 = LoopThreshold<br/>(여기서는 3, 기본 5) → 경고"]
 ```
 
 - 원인이 전부 `Self`인 run의 깊이는 그 쓰기를 한 run 중 가장 깊은 것 + 1입니다(그 키의 최근 8개 run에서 `SelfReconcileID`로 찾음). 추정된 원인은 쓴 run의 ID가 없어서, 그 키의 직전 run에 이어 붙입니다.
@@ -152,15 +160,16 @@ flowchart LR
 | `Requeue: true` | `Requeue` | 모름 |
 | `TerminalError`, 또는 아무것도 없음 | 없음 | – |
 
-우선순위 큐는 키마다 항목을 하나만 두고 가장 이른 준비 시각을 씁니다. 그래서 `RequeueAfter` 대기 중에 온 이벤트는 대기 항목과 합쳐집니다. 그러므로 다음 Reconcile이 대기 원인을 항상 소비하되, 예정 시각이 지났거나 다른 원인이 없을 때만 목록에 넣습니다. 이 마무리 처리는 Reconcile이 panic해도 실행됩니다. controller-runtime이 panic을 복구하고 rate limit을 걸어 다시 넣기 때문입니다.
+우선순위 큐는 키마다 항목을 하나만 두고 가장 이른 준비 시각을 씁니다. 그래서 `RequeueAfter` 대기 중에 온 이벤트는 대기 항목과 합쳐집니다. 그러므로 다음 Reconcile이 대기 원인을 항상 소비하되, 예정 시각이 지났거나 다른 원인이 없을 때만 목록에 넣습니다. 이 마무리 처리는 `defer`로 실행되므로 Reconcile이 panic해도 빠지지 않습니다. controller-runtime은 panic을 복구한 뒤 rate limit을 걸어 다시 넣으므로, 이 경우 `ErrorRetry`로 기록합니다.
 
 ## 8. 메모리 상한
 
 | 상한 | 기본값 | 넘쳤을 때 |
 |---|---|---|
 | 키당 원인 | 16 | 가장 오래된 것을 버림, `dropped_total{reason="max_causes"}`, 버린 수를 로그에 표시 |
+| 큐 대기 | TTL | TTL이 지나도록 큐에서 기다린 키의 원인은 버림, `dropped_total{reason="ttl"}`. TTL은 최악의 큐 대기 시간보다 길게 두세요 |
 | 키 수 | 100,000 | 새 키는 기록하지 않음, `dropped_total{reason="max_keys"}` |
-| TTL | 키의 마지막 Reconcile로부터 10분 | 항목 삭제 |
+| TTL | 키의 마지막 Reconcile로부터 10분. 대기 중인 requeue가 있으면 그 예정 시각까지, 시각을 모르면(에러 재시도, `Requeue`) TTL을 한 번 더 | 항목 삭제 |
 | 기억하는 쓰기 | 4096 | 가장 오래된 것부터 지움 |
 | 체인 기억 | 키당 8개 run | 가장 오래된 것부터 잊음 |
 
@@ -171,7 +180,7 @@ TTL은 마지막 이벤트가 아니라 마지막 Reconcile(또는 대기 중인
 - predicate와 핸들러는 informer 고루틴에서, Reconciler 래퍼와 client 래퍼는 워커에서 돕니다.
 - `store`와 `selfWrites`는 각각 뮤텍스 하나를 씁니다. 잠그는 구간은 맵 조회와 작은 슬라이스 연산뿐입니다.
 - GVK 캐시는 `sync.Map`입니다. 구독자 목록은 뮤텍스 안에서 복사한 뒤 호출합니다.
-- `From(ctx)`는 복사본을 돌려주므로 Reconciler가 구독자에게 가는 값을 바꿀 수 없습니다.
+- context에는 원인 목록의 얕은 복사본이 들어가므로, Reconciler가 구독자에게 가는 목록의 순서나 항목을 바꿀 수 없습니다. `Managers` 슬라이스는 공유되므로 읽기 전용으로 다루세요.
 - 동시성 store 테스트를 포함해 모든 테스트를 `-race`로 돌립니다.
 
 ## 10. 성능
@@ -202,6 +211,7 @@ CI는 controller-runtime v0.22, v0.23, v0.24, v0.25에서 전체 테스트를 �
 
 README의 [한계](../README.ko.md#한계) 절을 보세요. 그중 구조에서 나오는 두 가지는 다음과 같습니다.
 
+- `AddAfter`를 부르는 핸들러는 원인을 호출 시점에 기록하므로, 지연 시간 전에 돈 run이 그 원인을 소비하고 지연된 run은 `Unknown`으로 보입니다.
 - 원인은 큐 항목이 아니라 키로 run에 대응됩니다. store 쓰기와 `Add` 사이에 워커가 키를 꺼내면 그 이벤트는 그 run에 들어가고, 그 이벤트 때문에 한 번 더 도는 run은 `Unknown`으로 보입니다.
 - 옛(우선순위가 아닌) 큐에서는, 먼저 이벤트로 돈 run 뒤에 울린 `RequeueAfter` 타이머 run이 `Unknown`으로 보입니다. `AddWithOpts`를 보는 큐 래퍼로 고칠 수 있지만, 컨트롤러의 큐를 통째로 바꾸지 않으려고 넣지 않았습니다.
 

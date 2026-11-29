@@ -62,7 +62,10 @@ type recordingQueue[R comparable] struct {
 	rec func(...R)
 }
 
-func (q *recordingQueue[R]) Add(r R)                       { q.rec(r); q.queue.Add(r) }
+func (q *recordingQueue[R]) Add(r R) { q.rec(r); q.queue.Add(r) }
+
+// shortcut: AddAfter records now, so a run before the delay consumes the cause and the delayed
+// run shows Unknown; record it as pending with a due time if handlers using AddAfter matter.
 func (q *recordingQueue[R]) AddAfter(r R, d time.Duration) { q.rec(r); q.queue.AddAfter(r, d) }
 func (q *recordingQueue[R]) AddRateLimited(r R)            { q.rec(r); q.queue.AddRateLimited(r) }
 

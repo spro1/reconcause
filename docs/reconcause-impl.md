@@ -292,3 +292,23 @@ Reconcile(ctx, req):
 - 의존성: `golang.org/x/net` v0.62.0, `golang.org/x/text` v0.43.0. govulncheck 기준 두 모듈 모두 취약점 0건(Go 1.27.4).
 - staticcheck과 gosec 지적 0건. 일부러 쓰는 `Result.Requeue`에는 무시 지시를 달았음.
 - 리팩토링: Reconciler 래퍼를 `begin`/`finish`로, 저장소 정리를 `sweep`으로 나눔.
+
+## 10. 문서 정정 (2026-11-29)
+
+위 절 중 구현과 맞지 않는 서술입니다. 코드와 [architecture.ko.md](architecture.ko.md)가 기준입니다.
+
+- 4절 `Recorder`의 타입은 `record.EventRecorder`가 아니라 `k8s.io/client-go/tools/events`의 `events.EventRecorder`입니다.
+- 6절의 `reconciler.go`, `context.go`는 따로 만들지 않았습니다. 그 코드는 `tracker.go`와 `cause.go`에 있습니다.
+- 5.1절: TTL 정리는 `take`가 아니라 `add`, `setPending`, `selfDepth`가 부를 때 돕니다.
+- 8절의 성능 값(약 300ns)은 리팩토링 전 측정입니다. 현재는 약 200ns, 할당 1회입니다.
+- 최초 설계 문서의 "깊은 비교(JSON 경로) 옵션"과 "managedFields가 제거된 캐시에서 한 번만 안내" 기능은 만들지 않았습니다. OTel은 "현재 span에 붙이기"가 아니라 자체 `reconcile` span을 시작합니다.
+
+## 11. 2차 리뷰 반영 (2026-11-29)
+
+| 문제 | 수정 |
+|---|---|
+| resourceVersion 없이 한 쓰기(server-side apply 등)가 아무것도 바꾸지 않았을 때, 돌려받은 남의 resourceVersion을 자기 쓰기로 기록함. 9절 1번 수정의 빈틈 | Create, 그리고 resourceVersion을 가진 오브젝트의 Update/Patch만 기록. 나머지는 `FieldManager` 추정에 맡김. 잠금 없는 MergeFrom 패치의 드문 경쟁은 `shortcut:` 주석과 README 한계로 남김 |
+| OTel 모듈이 `replace ../`로 본체를 참조해 외부에서 받을 수 없음 | 본체의 실제 커밋 버전을 require하고, 저장소 안 개발은 `go.work`로 |
+| CI 토큰 권한, 액션과 도구가 태그나 브랜치로만 지정됨 | `permissions: contents: read`, 액션 SHA 고정, setup-envtest 의사 버전 고정, `persist-credentials: false`, Go는 go.mod의 최소 버전 |
+| 큐에서 TTL보다 오래 기다린 키의 원인이 소리 없이 사라짐 | `dropped_total{reason="ttl"}`로 셈 |
+| `AddAfter`는 호출 시점에 기록함 | `shortcut:` 주석과 문서 한계로 남김 |

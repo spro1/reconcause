@@ -48,9 +48,9 @@ err := ctrl.NewControllerManagedBy(mgr).
 | `RequeueAfter`, `Requeue`, `ErrorRetry` | 직전 Reconcile의 반환값 |
 | `Unknown` | 추적하지 않는 경로로 큐에 들어옴 (채널 소스, 감싸지 않은 Watch) |
 
-이벤트의 resourceVersion이 Reconcile 안에서 `tr.Client`로 한 쓰기의 결과와 같으면 `Self`가 true입니다. client 래퍼를 쓰지 않는다면 `Options.FieldManager`를 지정하세요. 그 manager 혼자 바꾼 변경을 `Self`로 표시하고 `SelfGuess`를 붙입니다.
+이벤트의 resourceVersion이 Reconcile 안에서 `tr.Client`로 한 쓰기의 결과와 같으면 `Self`가 true입니다. 그 resourceVersion을 이번 쓰기가 만들었다고 증명할 수 있는 쓰기만 셉니다: `Create`, 그리고 resourceVersion을 가진 오브젝트의 `Update`/`Patch`. resourceVersion 없이 한 쓰기(server-side apply, 무조건 Update)는 아무것도 바꾸지 않은 쓰기와 구별할 수 없어서 기록하지 않습니다. 이런 쓰기를 쓰거나 client 래퍼를 쓰지 않는다면 `Options.FieldManager`를 지정하세요. 그 manager 혼자 바꾼 변경을 `Self`로 표시하고 `SelfGuess`를 붙입니다.
 
-**루프**는 각 Reconcile이 직전 Reconcile의 쓰기만으로 불린 사슬입니다. status 쓰기가 한 번 되돌아오는 것은 정상이라 세지 않습니다. 한 run이 한 쓰기 두 개가 각각 메아리로 한 번씩 도는 것도 루프가 아닙니다.
+**루프**는 각 Reconcile이 직전 Reconcile의 쓰기만으로 불린 사슬입니다. status 쓰기가 한 번 되돌아오는 것은 정상이라 세지 않습니다. 한 run에서 나온 쓰기 두 개의 메아리가 각각 따로 도는 것도 루프가 아닙니다.
 
 ## 메트릭
 
@@ -78,10 +78,12 @@ rec.ExpectNoSelfLoop(t, key)
 
 - `Managers`는 `metadata.managedFields`의 시각으로 알아내는데, 이 시각은 초 단위입니다. 같은 manager가 1초 안에 다시 쓰면 그 쓰기는 귀속되지 않습니다. `TransformStripManagedFields`를 건 캐시에서는 manager 정보가 없습니다.
 - `metadata.generation`이 없는 오브젝트(예: ConfigMap)는 데이터가 바뀌어도 `Changed`가 비어 있습니다. spec과 status를 싸게 구분할 방법이 없습니다.
+- 낙관적 잠금 없이 오래된 오브젝트로 한 `Patch`가 아무것도 바꾸지 않았다면, 현재 resourceVersion(다른 쓴 쪽의 것일 수 있음)을 돌려받고 그 이벤트가 `Self`로 표시됩니다. 중요하다면 `client.MergeFromWithOptimisticLock`을 쓰세요.
+- `AddAfter`로 큐에 넣는 핸들러는 원인을 즉시 기록합니다. 지연 시간 전에 돈 run이 그 원인을 소비하고, 지연된 run은 `Unknown`으로 보입니다.
 - `tr.Client`를 거친 `Apply`(server-side apply configuration)와 `Delete`는 기록하지 않습니다. 그 메아리는 `FieldManager` 추정에 걸리지 않으면 `Self`가 아닙니다. 감싼 client는 `client.WithWatch`를 구현하지 않습니다.
 - `tr.Client` 없이는, 추정된 자기 유발 run을 같은 키의 직전 run에 이어 붙여 루프를 판정합니다.
 - 워커가 키를 꺼내는 순간에 기록된 이벤트는 그 run에 들어갈 수 있고, 그 이벤트 때문에 한 번 더 도는 run은 `Unknown`으로 보입니다.
-- 기록된 원인은 키의 마지막 Reconcile로부터 TTL이 지나면 사라집니다. 그래서 대기 복제본(`EnableWarmup`)이나 한 번도 reconcile되지 않는 키가 TTL 분량을 넘어 메모리를 키우지 않습니다.
+- 기록된 원인은 키의 마지막 Reconcile로부터 TTL이 지나면 사라집니다(재시도 시각을 모르는 에러 재시도와 `Requeue`는 TTL을 한 번 더 받습니다). 그래서 대기 복제본(`EnableWarmup`)이나 한 번도 reconcile되지 않는 키가 TTL 분량을 넘어 메모리를 키우지 않습니다.
 - 우선순위 큐(기본값)에서는 `RequeueAfter` 대기 중에 온 이벤트가 대기 항목과 합쳐지므로, 그 requeue는 목록에 나오지 않습니다. 옛 큐에서는 나중에 울린 타이머 run이 `Unknown`으로 보입니다.
 - `Owns`는 controller ownerReference만 따릅니다. `builder.MatchEveryOwner`를 쓴다면 `Watches(obj, tr.Handler(handler.EnqueueRequestForOwner(...)))`로 쓰세요.
 - 메모리에는 상한이 있습니다: 키당 원인 16개, 키 10만 개, TTL 10분, 기억하는 쓰기 4096개 (모두 설정 가능). `Options.Disabled`를 켜면 모든 래퍼가 그대로 통과시킵니다.
@@ -93,6 +95,8 @@ controller-runtime v0.22 ~ v0.25에서 테스트했습니다. 라이브러리는
 `github.com/spro1/reconcause/otel` 모듈은 Reconcile마다 `reconcile` span을 시작하고 원인마다 이벤트를 하나씩 붙입니다. 별도 `go.mod`라서 본체 모듈은 OpenTelemetry에 의존하지 않습니다.
 
 ```go
+import reconcauseotel "github.com/spro1/reconcause/otel"
+
 Complete(tr.Reconciler(reconcauseotel.Reconciler(r, nil))) // nil = 전역 TracerProvider
 ```
 
