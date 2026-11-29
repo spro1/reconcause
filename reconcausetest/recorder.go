@@ -4,6 +4,7 @@ package reconcausetest
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -26,6 +27,10 @@ type Recorder struct {
 	// IgnoreRequeueAfter excludes runs caused only by RequeueAfter from EventuallySettled,
 	// for controllers that poll forever.
 	IgnoreRequeueAfter bool
+	// IgnoreRetries excludes runs whose causes are only ErrorRetry, Requeue or Unknown from
+	// ExpectReconciles. A stale cache read makes writes conflict now and then; the retry that
+	// follows is normal controller behavior, not what a reconcile budget is meant to catch.
+	IgnoreRetries bool
 
 	mu   sync.Mutex
 	runs map[reconcile.Request][]Run
@@ -97,7 +102,13 @@ func Exactly(n int) Bound {
 // ExpectReconciles checks the number of runs recorded for key.
 func (r *Recorder) ExpectReconciles(t testing.TB, key reconcile.Request, b Bound) {
 	t.Helper()
-	if n := len(r.Runs(key)); !b.ok(n) {
+	n := 0
+	for _, run := range r.Runs(key) {
+		if !r.IgnoreRetries || !onlyKind(run.Causes, reconcause.KindErrorRetry, reconcause.KindRequeue, reconcause.KindUnknown) {
+			n++
+		}
+	}
+	if !b.ok(n) {
 		t.Errorf("%s reconciled %d times, want %s:\n%s", key, n, b.desc, r.describe(key))
 	}
 }
@@ -115,9 +126,10 @@ func (r *Recorder) ExpectNoSelfLoop(t testing.TB, key reconcile.Request) {
 	}
 }
 
-func onlyKind(cs []reconcause.Cause, k reconcause.Kind) bool {
+// onlyKind reports whether every cause has one of kinds.
+func onlyKind(cs []reconcause.Cause, kinds ...reconcause.Kind) bool {
 	for _, c := range cs {
-		if c.Kind != k {
+		if !slices.Contains(kinds, c.Kind) {
 			return false
 		}
 	}

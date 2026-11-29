@@ -7,6 +7,11 @@ on:
 permissions:
   contents: read
 
+env:
+  # go.work is for local development; CI tests each module on its own so no job
+  # has to fetch this (possibly private) repository as a dependency.
+  GOWORK: "off"
+
 jobs:
   test:
     runs-on: ubuntu-latest
@@ -25,7 +30,7 @@ jobs:
         if: matrix.controller-runtime != 'v0.25.3'
         # A fresh go.mod lets the k8s.io libraries drop to the versions this release was built with.
         run: |
-          rm go.mod go.sum go.work
+          rm go.mod go.sum
           go mod init github.com/spro1/reconcause
           go get sigs.k8s.io/controller-runtime@${{ matrix.controller-runtime }}
           go mod tidy
@@ -37,4 +42,9 @@ jobs:
       - name: otel module
         if: matrix.controller-runtime == 'v0.25.3'
         working-directory: otel
-        run: go vet ./... && go test -race -count=1 ./...
+        # Test against the checked-out root, not the version pinned in otel/go.mod.
+        run: |
+          go mod edit -replace=github.com/spro1/reconcause=../
+          go mod tidy
+          go vet ./...
+          go test -race -count=1 ./...

@@ -94,6 +94,9 @@ func startManager(t *testing.T, cfg *rest.Config) *harness {
 	}
 	tr := reconcause.New(reconcause.Options{Controller: "e2e", Scheme: mgr.GetScheme(), RESTMapper: mgr.GetRESTMapper(), LoopThreshold: 3})
 	h := &harness{tr: tr, rec: reconcausetest.NewRecorder(tr), done: make(chan error, 1)}
+	// A run can read a stale cache, conflict on its status write and be retried; with the
+	// legacy queue (v0.22) that retry runs separately and shows as Unknown. Not under test here.
+	h.rec.IgnoreRetries = true
 
 	err = ctrl.NewControllerManagedBy(mgr).
 		Named("e2e").

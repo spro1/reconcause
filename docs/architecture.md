@@ -213,6 +213,6 @@ See the README [Limits](../README.md#limits) section. The two that follow from t
 
 - Handlers that call `AddAfter` record the cause at call time, so a run before the delay consumes it and the delayed run shows `Unknown`.
 - Causes are matched to runs by key, not by queue item. If a worker picks up the key between the store write and `Add`, the event lands in that run and the extra run it causes shows as `Unknown`.
-- With the legacy (non-priority) queue, a `RequeueAfter` timer that fires after an earlier event-driven run shows as `Unknown`. A queue wrapper that watches `AddWithOpts` would fix this; it was left out to avoid replacing the controller's queue.
+- With the legacy (non-priority) queue, a requeue (`RequeueAfter`, error retry, `Requeue`) that fires after an earlier event-driven run shows as `Unknown`. A queue wrapper that watches `AddWithOpts` would fix this; it was left out to avoid replacing the controller's queue.
 
 Background and decisions: [reconcause-design.md](reconcause-design.md) (original design, Korean) and [reconcause-impl.md](reconcause-impl.md) (implementation design and review log, Korean).

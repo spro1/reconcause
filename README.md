@@ -74,6 +74,8 @@ rec.ExpectReconciles(t, key, reconcausetest.AtMost(2))
 rec.ExpectNoSelfLoop(t, key)
 ```
 
+Set `rec.IgnoreRetries = true` to leave conflict retries (runs caused only by `ErrorRetry`, `Requeue` or `Unknown`) out of `ExpectReconciles`.
+
 ## Limits
 
 - `Managers` comes from `metadata.managedFields` timestamps, which have 1-second resolution. A second write by the same manager within the same second is not attributed. Caches using `TransformStripManagedFields` get no managers.
@@ -84,7 +86,7 @@ rec.ExpectNoSelfLoop(t, key)
 - Without `tr.Client`, loop detection chains each guessed self-triggered run to the previous run of the same key.
 - An event recorded while its key is already being picked up by a worker can land in that run, and the extra run it causes then shows as `Unknown`.
 - Recorded causes expire TTL after the key's last Reconcile (an error retry or `Requeue`, whose delay is unknown, gets one more TTL), so standby replicas (`EnableWarmup`) or keys never reconciled do not grow memory beyond one TTL of events.
-- With the priority queue (the default), an event arriving while a `RequeueAfter` is pending merges with it, so the requeue is not listed. With the legacy queue the later timer run shows as `Unknown`.
+- With the priority queue (the default since v0.23), an event arriving while a requeue is pending merges with it, so the requeue is not listed. With the legacy queue the requeue (`RequeueAfter`, error retry, `Requeue`) runs separately later and shows as `Unknown`.
 - `Owns` follows the controller owner reference only. With `builder.MatchEveryOwner`, use `Watches(obj, tr.Handler(handler.EnqueueRequestForOwner(...)))`.
 - Memory is bounded: 16 causes per key, 100k keys, 10 min TTL, 4096 remembered writes (all configurable). `Options.Disabled` turns every wrapper into a pass-through.
 

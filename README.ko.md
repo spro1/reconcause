@@ -74,6 +74,8 @@ rec.ExpectReconciles(t, key, reconcausetest.AtMost(2))
 rec.ExpectNoSelfLoop(t, key)
 ```
 
+충돌 재시도(원인이 `ErrorRetry`, `Requeue`, `Unknown`뿐인 run)를 `ExpectReconciles` 횟수에서 빼려면 `rec.IgnoreRetries = true`로 두세요.
+
 ## 한계
 
 - `Managers`는 `metadata.managedFields`의 시각으로 알아내는데, 이 시각은 초 단위입니다. 같은 manager가 1초 안에 다시 쓰면 그 쓰기는 귀속되지 않습니다. `TransformStripManagedFields`를 건 캐시에서는 manager 정보가 없습니다.
@@ -84,7 +86,7 @@ rec.ExpectNoSelfLoop(t, key)
 - `tr.Client` 없이는, 추정된 자기 유발 run을 같은 키의 직전 run에 이어 붙여 루프를 판정합니다.
 - 워커가 키를 꺼내는 순간에 기록된 이벤트는 그 run에 들어갈 수 있고, 그 이벤트 때문에 한 번 더 도는 run은 `Unknown`으로 보입니다.
 - 기록된 원인은 키의 마지막 Reconcile로부터 TTL이 지나면 사라집니다(재시도 시각을 모르는 에러 재시도와 `Requeue`는 TTL을 한 번 더 받습니다). 그래서 대기 복제본(`EnableWarmup`)이나 한 번도 reconcile되지 않는 키가 TTL 분량을 넘어 메모리를 키우지 않습니다.
-- 우선순위 큐(기본값)에서는 `RequeueAfter` 대기 중에 온 이벤트가 대기 항목과 합쳐지므로, 그 requeue는 목록에 나오지 않습니다. 옛 큐에서는 나중에 울린 타이머 run이 `Unknown`으로 보입니다.
+- 우선순위 큐(v0.23부터 기본값)에서는 requeue 대기 중에 온 이벤트가 대기 항목과 합쳐지므로, 그 requeue는 목록에 나오지 않습니다. 옛 큐에서는 requeue(`RequeueAfter`, 에러 재시도, `Requeue`)가 나중에 따로 돌고 `Unknown`으로 보입니다.
 - `Owns`는 controller ownerReference만 따릅니다. `builder.MatchEveryOwner`를 쓴다면 `Watches(obj, tr.Handler(handler.EnqueueRequestForOwner(...)))`로 쓰세요.
 - 메모리에는 상한이 있습니다: 키당 원인 16개, 키 10만 개, TTL 10분, 기억하는 쓰기 4096개 (모두 설정 가능). `Options.Disabled`를 켜면 모든 래퍼가 그대로 통과시킵니다.
 

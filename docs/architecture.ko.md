@@ -213,6 +213,6 @@ README의 [한계](../README.ko.md#한계) 절을 보세요. 그중 구조에서
 
 - `AddAfter`를 부르는 핸들러는 원인을 호출 시점에 기록하므로, 지연 시간 전에 돈 run이 그 원인을 소비하고 지연된 run은 `Unknown`으로 보입니다.
 - 원인은 큐 항목이 아니라 키로 run에 대응됩니다. store 쓰기와 `Add` 사이에 워커가 키를 꺼내면 그 이벤트는 그 run에 들어가고, 그 이벤트 때문에 한 번 더 도는 run은 `Unknown`으로 보입니다.
-- 옛(우선순위가 아닌) 큐에서는, 먼저 이벤트로 돈 run 뒤에 울린 `RequeueAfter` 타이머 run이 `Unknown`으로 보입니다. `AddWithOpts`를 보는 큐 래퍼로 고칠 수 있지만, 컨트롤러의 큐를 통째로 바꾸지 않으려고 넣지 않았습니다.
+- 옛(우선순위가 아닌) 큐에서는, 먼저 이벤트로 돈 run 뒤에 따로 도는 requeue(`RequeueAfter`, 에러 재시도, `Requeue`) run이 `Unknown`으로 보입니다. `AddWithOpts`를 보는 큐 래퍼로 고칠 수 있지만, 컨트롤러의 큐를 통째로 바꾸지 않으려고 넣지 않았습니다.
 
 배경과 결정 기록: [reconcause-design.md](reconcause-design.md)(최초 설계)와 [reconcause-impl.md](reconcause-impl.md)(구현 설계와 리뷰 기록).
