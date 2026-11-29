@@ -2,6 +2,9 @@ package reconcause
 
 import (
 	"fmt"
+	"sync/atomic"
+
+	"k8s.io/apimachinery/pkg/api/meta"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime/schema"
@@ -26,23 +29,51 @@ func (t *Tracker) For(preds ...predicate.Predicate) builder.Predicates {
 // Owns returns the predicates option for builder.Owns(obj, ...). owner is the type
 // passed to builder.For. Like the builder, only the controller owner reference counts;
 // with builder.MatchEveryOwner use Watches with Handler(handler.EnqueueRequestForOwner(...)).
-// It panics when owner is not in Options.Scheme.
+// It panics when owner is not in Options.Scheme or Options.RESTMapper is nil.
 func (t *Tracker) Owns(owner client.Object, preds ...predicate.Predicate) builder.Predicates {
 	gvk, err := apiutil.GVKForObject(owner, t.opts.Scheme)
 	if err != nil {
 		panic(fmt.Sprintf("reconcause: Owns: %v", err))
 	}
-	return t.withRecorder(preds, ownerKeys(gvk.GroupKind()))
+	if t.opts.RESTMapper == nil {
+		panic("reconcause: Owns needs Options.RESTMapper (mgr.GetRESTMapper())")
+	}
+	return t.withRecorder(preds, ownerKeys(gvk.GroupKind(), namespacedFunc(t.opts.RESTMapper, gvk)))
 }
 
-func ownerKeys(gk schema.GroupKind) func(old, obj client.Object) []reconcile.Request {
+// namespacedFunc reports whether gvk is namespaced, asking the mapper until it answers
+// (a CRD may be installed after setup). Until then it assumes namespaced.
+func namespacedFunc(m meta.RESTMapper, gvk schema.GroupVersionKind) func() bool {
+	var known, namespaced atomic.Bool
+	return func() bool {
+		if known.Load() {
+			return namespaced.Load()
+		}
+		mapping, err := m.RESTMapping(gvk.GroupKind(), gvk.Version)
+		if err != nil {
+			return true
+		}
+		namespaced.Store(mapping.Scope.Name() == meta.RESTScopeNameNamespace)
+		known.Store(true)
+		return namespaced.Load()
+	}
+}
+
+func ownerKeys(gk schema.GroupKind, namespaced func() bool) func(old, obj client.Object) []reconcile.Request {
 	return func(old, obj client.Object) []reconcile.Request {
 		var out []reconcile.Request
 		for _, o := range []client.Object{old, obj} {
 			if o == nil {
 				continue
 			}
-			if r, ok := controllerOwner(o, gk); ok && !containsReq(out, r) {
+			r, ok := controllerOwner(o, gk)
+			if !ok {
+				continue
+			}
+			if !namespaced() { // same as handler.EnqueueRequestForOwner for root-scoped owners
+				r.Namespace = ""
+			}
+			if !containsReq(out, r) {
 				out = append(out, r)
 			}
 		}

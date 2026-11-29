@@ -270,3 +270,25 @@ Reconcile(ctx, req):
 - `managedFields` 시간은 초 단위라, 같은 manager가 1초 안에 다시 쓰면 `Managers`가 빕니다. envtest에서 재현했고 README 한계에 적었습니다.
 - 성능: For 경로 Update 이벤트 1건에 약 300ns, 할당 1회(Apple M 계열, `BenchmarkPredicateUpdate`). 목표 안입니다.
 - whyreconcile의 우선순위 결함은 아직 재현하지 않았습니다.
+
+## 9. 리뷰 반영 (2026-11-29)
+
+별도 코드 리뷰에서 나온 지적을 모두 반영했습니다. 1번과 2번은 리뷰어가 직접 실행해 재현했습니다.
+
+| # | 문제 | 수정 |
+|---|---|---|
+| 1 | 아무것도 바꾸지 않은 쓰기가 기존 resourceVersion을 돌려받아, 직전에 다른 사람이 한 변경을 `Self`로 표시함 | 쓰기 전후로 resourceVersion이 바뀐 경우만 기록 |
+| 2 | 소유자가 클러스터 범위면 `Owns`가 `ns/name` 키에 기록해 실행마다 원인이 Unknown으로 보임 | `Options.RESTMapper`(Owns에 필수)로 범위를 확인. 클러스터 범위면 네임스페이스를 비움. 본체 `EnqueueRequestForOwner`와 같은 동작 |
+| 3 | `FieldManager` 추정만 쓰면 루프 감지가 동작하지 않음 | 추정된 자기 유발은 같은 키의 직전 run에 이어 붙임 |
+| 4 | warmup 중인 대기 복제본처럼 Reconcile이 돌지 않는 키가 TTL을 계속 갱신하며 쌓임 | TTL 기준을 "마지막 Reconcile"로 바꿈. 이벤트만으로는 항목이 연장되지 않음 |
+| 5 | `SubResource(name)`을 통한 쓰기가 기록되지 않음 | `Status()`와 `SubResource()`가 같은 기록 래퍼를 돌려줌. Delete, Apply, `client.WithWatch`는 README 한계에 적음 |
+| 6 | Reconcile이 panic하면 다음 원인 기록과 구독자 호출을 건너뜀 | `defer`로 옮기고 panic은 ErrorRetry로 기록 |
+| 7 | 에러 재시도 대기(최대 1000초)가 TTL(10분)보다 길면 원인이 사라짐 | 대기 시간을 모르는 지연 원인은 TTL을 한 번 더 줌 |
+| 8 | 기록과 실제 `Add` 사이에 워커가 키를 꺼내면, 추가로 도는 run이 Unknown으로 보임 | 싸게 고칠 방법이 없어 README 한계에 적음 |
+| 9 | `From(ctx)`가 구독자와 같은 슬라이스를 공유함. 루프 Event가 자식 오브젝트에 붙음. `LoopThreshold: 1`이면 정상적인 메아리도 루프로 봄. OTel 이벤트 시각이 span 시작보다 앞섬 | 복사해서 넘김. 가능하면 reconcile 대상에 Event를 붙이고 GVK가 없으면 건너뜀. 최솟값 2. 이벤트는 span 시각에 두고 원래 시각은 속성으로 남기며, reconcileID를 속성으로 추가 |
+
+그 밖의 변경:
+
+- 의존성: `golang.org/x/net` v0.62.0, `golang.org/x/text` v0.43.0. govulncheck 기준 두 모듈 모두 취약점 0건(Go 1.27.4).
+- staticcheck과 gosec 지적 0건. 일부러 쓰는 `Result.Requeue`에는 무시 지시를 달았음.
+- 리팩토링: Reconciler 래퍼를 `begin`/`finish`로, 저장소 정리를 `sweep`으로 나눔.

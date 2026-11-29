@@ -1,6 +1,7 @@
 package reconcause
 
 import (
+	"fmt"
 	"sync"
 	"testing"
 	"time"
@@ -42,6 +43,36 @@ func TestStoreTTL(t *testing.T) {
 	}
 	if _, ok := s.keys["new"]; !ok {
 		t.Fatal("fresh key swept")
+	}
+}
+
+func TestStoreTTLCountsFromLastReconcile(t *testing.T) {
+	s, _ := testStore(4, 10, time.Minute)
+	t0 := time.Now()
+	s.add("never-reconciled", Cause{At: t0})
+	s.add("reconciled", Cause{At: t0})
+	for i := 1; i <= 4; i++ { // events keep coming, but only one key is reconciled
+		now := t0.Add(time.Duration(i) * 20 * time.Second)
+		s.add("never-reconciled", Cause{At: now})
+		s.take("reconciled", now)
+	}
+	s.add("other", Cause{At: t0.Add(100 * time.Second)}) // sweep
+	// The entry was swept once its age passed TTL; later events start a fresh one.
+	if e := s.keys["never-reconciled"]; e != nil && !e.causes[0].At.After(t0.Add(time.Minute)) {
+		t.Fatalf("events alone kept the entry alive: oldest cause at +%s", e.causes[0].At.Sub(t0))
+	}
+	if _, ok := s.keys["reconciled"]; !ok {
+		t.Fatal("recently reconciled entry swept")
+	}
+}
+
+func TestStoreUnknownDueOutlivesTTL(t *testing.T) {
+	s, _ := testStore(4, 10, time.Minute)
+	t0 := time.Now()
+	s.setPending("k", Cause{Kind: KindErrorRetry, At: t0}, time.Time{})
+	s.add("other", Cause{At: t0.Add(90 * time.Second)}) // sweep after one TTL
+	if got, _ := s.take("k", t0.Add(90*time.Second)); len(got) != 1 {
+		t.Fatal("rate-limited retry cause expired before a long backoff could fire")
 	}
 }
 
@@ -101,6 +132,16 @@ func TestStoreSelfDepth(t *testing.T) {
 	}
 	if d := s.selfDepth("k", "r5", self("r4"), true, t0.Add(2*time.Minute), time.Minute); d != 1 {
 		t.Fatalf("chain outside window: depth %d, want 1", d)
+	}
+
+	// FieldManager guesses carry no writer ID and chain to the previous run of the key.
+	g, _ := testStore(4, 10, time.Hour)
+	guess := []Cause{{Self: true, SelfGuess: true}}
+	g.selfDepth("k", "a", nil, false, t0, time.Minute)
+	for want := 1; want <= 3; want++ {
+		if d := g.selfDepth("k", types.UID(fmt.Sprint(want)), guess, true, t0, time.Minute); d != want {
+			t.Fatalf("guessed chain depth %d, want %d", d, want)
+		}
 	}
 }
 

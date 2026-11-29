@@ -8,12 +8,14 @@ import (
 
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/kubernetes/scheme"
 	"k8s.io/client-go/util/workqueue"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/controller/priorityqueue"
 	"sigs.k8s.io/controller-runtime/pkg/event"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
@@ -21,7 +23,14 @@ import (
 )
 
 func newTestTracker() *Tracker {
-	return New(Options{Controller: "test", Scheme: scheme.Scheme})
+	return New(Options{Controller: "test", Scheme: scheme.Scheme, RESTMapper: testMapper()})
+}
+
+func testMapper() meta.RESTMapper {
+	m := meta.NewDefaultRESTMapper(nil)
+	m.Add(appsv1.SchemeGroupVersion.WithKind("Deployment"), meta.RESTScopeNamespace)
+	m.Add(corev1.SchemeGroupVersion.WithKind("Node"), meta.RESTScopeRoot)
+	return m
 }
 
 var key = reconcile.Request{NamespacedName: types.NamespacedName{Namespace: "ns", Name: "parent"}}
@@ -66,7 +75,7 @@ func TestHandlerKeepsPriorityAndRecordsFirst(t *testing.T) {
 func TestOwnsRecordsControllerOwnerOnly(t *testing.T) {
 	tr := newTestTracker()
 	_ = tr.Owns(&appsv1.Deployment{}) // must not panic for a scheme type
-	p := tr.recordPredicate(ownerKeys(schema.GroupKind{Group: "apps", Kind: "Deployment"}))
+	p := tr.recordPredicate(ownerKeys(schema.GroupKind{Group: "apps", Kind: "Deployment"}, func() bool { return true }))
 	yes := true
 	child := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: "c", Namespace: "ns", ResourceVersion: "1",
 		OwnerReferences: []metav1.OwnerReference{
@@ -144,7 +153,7 @@ func TestSelfDetection(t *testing.T) {
 
 func TestNoteOutsideReconcileIsIgnored(t *testing.T) {
 	w := newSelfWrites(2)
-	_ = w.note(context.Background(), &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{UID: "u", ResourceVersion: "1"}}, nil)
+	_ = w.note(context.Background(), &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{UID: "u", ResourceVersion: "1"}}, "", nil)
 	if len(w.m) != 0 {
 		t.Fatal("a write without a reconcileID must not be recorded")
 	}
@@ -188,5 +197,108 @@ func BenchmarkPredicateUpdate(b *testing.B) {
 		if i%16 == 0 {
 			tr.store.take(key, time.Now())
 		}
+	}
+}
+
+func TestNoopWriteIsNotSelf(t *testing.T) {
+	w := newSelfWrites(4)
+	w.idFrom = func(context.Context) types.UID { return "rid" }
+	obj := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{UID: "u", ResourceVersion: "5"}}
+	_ = w.note(context.Background(), obj, "5", nil) // server returned the same rv: nothing changed
+	if _, ok := w.lookup("u", "5"); ok {
+		t.Fatal("no-op write recorded; another writer's event would be marked self")
+	}
+	_ = w.note(context.Background(), obj, "4", nil)
+	if _, ok := w.lookup("u", "5"); !ok {
+		t.Fatal("real write not recorded")
+	}
+	_ = w.note(context.Background(), &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{UID: "u", ResourceVersion: "6"}}, "5", errors.New("conflict"))
+	if _, ok := w.lookup("u", "6"); ok {
+		t.Fatal("failed write recorded")
+	}
+}
+
+func TestClientRecordsStatusAndSubResourceWrites(t *testing.T) {
+	tr := newTestTracker()
+	tr.self.idFrom = func(context.Context) types.UID { return "rid" }
+	base := fake.NewClientBuilder().WithScheme(scheme.Scheme).WithStatusSubresource(&appsv1.Deployment{}).Build()
+	c := tr.Client(base)
+	ctx := context.Background()
+	d := &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Name: "d", Namespace: "ns"}}
+	if err := c.Create(ctx, d); err != nil {
+		t.Fatal(err)
+	}
+	writes := []func() error{
+		func() error { d.Status.ObservedGeneration = 1; return c.Status().Update(ctx, d) },
+		func() error { d.Status.ObservedGeneration = 2; return c.SubResource("status").Update(ctx, d) },
+		func() error { d.Labels = map[string]string{"a": "b"}; return c.Update(ctx, d) },
+	}
+	for i, write := range writes {
+		if err := write(); err != nil {
+			t.Fatal(err)
+		}
+		if _, ok := tr.self.lookup(d.UID, d.ResourceVersion); !ok {
+			t.Errorf("write %d (rv %s) not recorded", i, d.ResourceVersion)
+		}
+	}
+}
+
+func TestOwnsClusterScopedOwner(t *testing.T) {
+	tr := newTestTracker()
+	_ = tr.Owns(&corev1.Node{})
+	gvk := corev1.SchemeGroupVersion.WithKind("Node")
+	p := tr.recordPredicate(ownerKeys(gvk.GroupKind(), namespacedFunc(tr.opts.RESTMapper, gvk)))
+	yes := true
+	child := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: "c", Namespace: "ns", ResourceVersion: "1",
+		OwnerReferences: []metav1.OwnerReference{{APIVersion: "v1", Kind: "Node", Name: "n1", Controller: &yes}}}}
+	p.Create(event.CreateEvent{Object: child})
+	if got, _ := tr.store.take(reconcile.Request{NamespacedName: types.NamespacedName{Name: "n1"}}, time.Now()); len(got) != 1 {
+		t.Fatalf("cause not under the cluster-scoped key /n1: keys %v", tr.store.keys)
+	}
+}
+
+func TestOwnsWithoutMapperPanics(t *testing.T) {
+	defer func() {
+		if recover() == nil {
+			t.Fatal("expected panic")
+		}
+	}()
+	New(Options{Controller: "test", Scheme: scheme.Scheme}).Owns(&appsv1.Deployment{})
+}
+
+func TestPanicStillRecordsRetry(t *testing.T) {
+	tr := newTestTracker()
+	var subs int
+	tr.Subscribe(func(reconcile.Request, Record) { subs++ })
+	r := tr.Reconciler(reconcile.Func(func(context.Context, reconcile.Request) (reconcile.Result, error) {
+		panic("boom")
+	}))
+	func() {
+		defer func() { _ = recover() }()
+		_, _ = r.Reconcile(context.Background(), key)
+	}()
+	got, _ := tr.store.take(key, time.Now())
+	if len(got) != 1 || got[0].Kind != KindErrorRetry || subs != 1 {
+		t.Fatalf("after panic: causes %+v, subscriber calls %d", got, subs)
+	}
+}
+
+func TestFromReturnsACopy(t *testing.T) {
+	tr := newTestTracker()
+	var rec Record
+	tr.Subscribe(func(_ reconcile.Request, r Record) { rec = r })
+	r := tr.Reconciler(reconcile.Func(func(ctx context.Context, _ reconcile.Request) (reconcile.Result, error) {
+		From(ctx)[0].Kind = "changed"
+		return reconcile.Result{}, nil
+	}))
+	_, _ = r.Reconcile(context.Background(), key)
+	if rec.Causes[0].Kind != KindUnknown {
+		t.Fatal("a change through From(ctx) leaked into the Record")
+	}
+}
+
+func TestLoopThresholdMinimum(t *testing.T) {
+	if tr := New(Options{Controller: "t", Scheme: scheme.Scheme, LoopThreshold: 1}); tr.opts.LoopThreshold != 2 {
+		t.Fatalf("threshold %d", tr.opts.LoopThreshold)
 	}
 }

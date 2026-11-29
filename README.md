@@ -14,7 +14,11 @@ Causes are for observation only. Do not branch reconcile logic on them: reconcil
 ## Usage
 
 ```go
-tr := reconcause.New(reconcause.Options{Controller: "widget", Scheme: mgr.GetScheme()})
+tr := reconcause.New(reconcause.Options{
+    Controller: "widget",
+    Scheme:     mgr.GetScheme(),
+    RESTMapper: mgr.GetRESTMapper(), // needed by Owns
+})
 
 err := ctrl.NewControllerManagedBy(mgr).
     Named("widget").
@@ -70,12 +74,38 @@ rec.ExpectNoSelfLoop(t, key)
 
 - `Managers` comes from `metadata.managedFields` timestamps, which have 1-second resolution. A second write by the same manager within the same second is not attributed. Caches using `TransformStripManagedFields` get no managers.
 - Objects without `metadata.generation` (e.g. ConfigMap) leave `Changed` empty for data changes: spec and status can't be told apart cheaply.
-- `Apply` (server-side apply configurations) through `tr.Client` is not recorded. Only the `FieldManager` guess catches it.
+- `Apply` (server-side apply configurations) and `Delete` through `tr.Client` are not recorded: their echoes are not `Self` unless the `FieldManager` guess catches them. The wrapped client does not implement `client.WithWatch`.
+- Without `tr.Client`, loop detection chains each guessed self-triggered run to the previous run of the same key.
+- An event recorded while its key is already being picked up by a worker can land in that run, and the extra run it causes then shows as `Unknown`.
+- Recorded causes expire TTL after the key's last Reconcile, so standby replicas (`EnableWarmup`) or keys never reconciled do not grow memory beyond one TTL of events.
 - With the priority queue (the default), an event arriving while a `RequeueAfter` is pending merges with it, so the requeue is not listed. With the legacy queue the later timer run shows as `Unknown`.
 - `Owns` follows the controller owner reference only. With `builder.MatchEveryOwner`, use `Watches(obj, tr.Handler(handler.EnqueueRequestForOwner(...)))`.
 - Memory is bounded: 16 causes per key, 100k keys, 10 min TTL, 4096 remembered writes (all configurable). `Options.Disabled` turns every wrapper into a pass-through.
 
 Tested with controller-runtime v0.22 – v0.25. The library compiles from v0.21.
+
+## Tracing
+
+The `github.com/spro1/reconcause/otel` module (separate `go.mod`, so the main module has no OpenTelemetry dependency) starts a `reconcile` span with one event per cause:
+
+```go
+Complete(tr.Reconciler(reconcauseotel.Reconciler(r, nil))) // nil = global TracerProvider
+```
+
+## Compared with whyreconcile
+
+[whyreconcile](https://github.com/arsenalzp/whyreconcile) solves the same basic problem. As of its 2026-08 code:
+
+| | whyreconcile | reconcause |
+|---|---|---|
+| Event, changed fields, requeue/error causes | yes | yes |
+| `Requeue`, resync, initial list as distinct causes | no | yes |
+| Who changed it (field managers) | no | yes |
+| Self-triggered detection and loop warnings | no | yes |
+| Prometheus metrics, OpenTelemetry spans | no | yes |
+| Test assertions (`reconcausetest`) | no | yes |
+| Memory limits and TTL | no | yes |
+| Keeps priority-queue priorities in `Watches` | no (wrapper hides `AddWithOpts`) | yes |
 
 ## License
 

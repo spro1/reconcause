@@ -92,7 +92,7 @@ func startManager(t *testing.T, cfg *rest.Config) *harness {
 	if err != nil {
 		t.Fatal(err)
 	}
-	tr := reconcause.New(reconcause.Options{Controller: "e2e", Scheme: mgr.GetScheme(), LoopThreshold: 3})
+	tr := reconcause.New(reconcause.Options{Controller: "e2e", Scheme: mgr.GetScheme(), RESTMapper: mgr.GetRESTMapper(), LoopThreshold: 3})
 	h := &harness{tr: tr, rec: reconcausetest.NewRecorder(tr), done: make(chan error, 1)}
 
 	err = ctrl.NewControllerManagedBy(mgr).
