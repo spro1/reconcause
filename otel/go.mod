@@ -3,7 +3,7 @@ module github.com/spro1/reconcause/otel
 go 1.26.0
 
 require (
-	github.com/spro1/reconcause v0.0.0
+	github.com/spro1/reconcause v0.0.0-20261129064842-2ed4de39c057
 	go.opentelemetry.io/otel v1.47.0
 	go.opentelemetry.io/otel/sdk v1.47.0
 	go.opentelemetry.io/otel/trace v1.47.0
@@ -74,5 +74,3 @@ require (
 	sigs.k8s.io/structured-merge-diff/v6 v6.4.2 // indirect
 	sigs.k8s.io/yaml v1.6.0 // indirect
 )
-
-replace github.com/spro1/reconcause => ../
