@@ -1,0 +1,31 @@
+name: ci
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        controller-runtime: [v0.25.3, v0.24.1, v0.23.3, v0.22.4]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: stable
+      - name: Pin controller-runtime
+        if: matrix.controller-runtime != 'v0.25.3'
+        # A fresh go.mod lets the k8s.io libraries drop to the versions this release was built with.
+        run: |
+          rm go.mod go.sum
+          go mod init github.com/spro1/reconcause
+          go get sigs.k8s.io/controller-runtime@${{ matrix.controller-runtime }}
+          go mod tidy
+      - name: envtest binaries
+        run: echo "KUBEBUILDER_ASSETS=$(go run sigs.k8s.io/controller-runtime/tools/setup-envtest@release-0.25 use -p path)" >> "$GITHUB_ENV"
+      - run: go vet ./...
+      - run: go test -race -count=1 ./...
+      - run: go test -run '^$' -bench . -benchmem .

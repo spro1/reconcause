@@ -1,0 +1,82 @@
+# reconcause
+
+Tells a [controller-runtime](https://github.com/kubernetes-sigs/controller-runtime) Reconciler **why it was called**: which object, which event, which part changed, who changed it, and whether it was the controller's own write echoing back. All of that shows up in logs, Prometheus metrics and test assertions, and you don't change your Reconcile code.
+
+```
+reconcile causes  count=2 self=2 causes=[
+  "ConfigMap/web-child Create by=my-operator self=true (reconcileID 1254…)",
+  "Deployment/web Update status by=my-operator self=true (reconcileID 1254…)"]
+reconcile loop detected: each reconcile was triggered only by the previous one's writes
+```
+
+Causes are for observation only. Do not branch reconcile logic on them: reconcile must stay level-triggered.
+
+## Usage
+
+```go
+tr := reconcause.New(reconcause.Options{Controller: "widget", Scheme: mgr.GetScheme()})
+
+err := ctrl.NewControllerManagedBy(mgr).
+    Named("widget").
+    For(&appv1.Widget{}, tr.For( /* your predicates */ )).
+    Owns(&appsv1.Deployment{}, tr.Owns(&appv1.Widget{})).
+    Watches(&corev1.ConfigMap{}, tr.Handler(handler.EnqueueRequestsFromMapFunc(mapConfigMap))).
+    Complete(tr.Reconciler(&WidgetReconciler{
+        Client: tr.Client(mgr.GetClient()), // optional: exact self-trigger detection
+    }))
+```
+
+- Pass your own predicates to `tr.For(...)` / `tr.Owns(...)`, not in a separate `WithPredicates`, because the builder keeps only the last one.
+- Inside Reconcile, `reconcause.From(ctx)` returns the causes.
+- Per-reconcile logs are at `V(1)`. Loop warnings are at `V(0)`.
+
+## Causes
+
+| Kind | Meaning |
+|---|---|
+| `Event` | Create / Update / Delete / Generic. Updates carry `Changed`: spec, status, labels, annotations, finalizers, ownerRefs, deleting |
+| `InitialList` | object existed when the watch started (manager restart) |
+| `Resync` | informer resync; nothing changed |
+| `RequeueAfter`, `Requeue`, `ErrorRetry` | the previous Reconcile's result |
+| `Unknown` | enqueued by something not tracked (channel source, untracked watch) |
+
+`Self` is true when the event's resourceVersion matches a write made through `tr.Client` inside a Reconcile. Without the client wrapper, set `Options.FieldManager`, and a change made only by that manager is marked `Self` with `SelfGuess`.
+
+A **loop** is a chain of reconciles where each one was triggered only by the previous one's writes. A single status-write echo is normal and does not count. Two echoes of one run's writes are not a loop either.
+
+## Metrics
+
+Registered in `metrics.Registry`. Object names are never used as labels.
+
+| Metric | Labels |
+|---|---|
+| `reconcause_causes_total` | controller, kind, source_kind, event, changed |
+| `reconcause_self_triggered_total` | controller |
+| `reconcause_coalesced_events` (histogram) | controller |
+| `reconcause_loops_detected_total` | controller |
+| `reconcause_dropped_total` | controller, reason |
+
+## Tests
+
+```go
+rec := reconcausetest.NewRecorder(tr) // before mgr.Start
+// ... create or change objects ...
+rec.EventuallySettled(t, key, 5*time.Second)
+rec.ExpectReconciles(t, key, reconcausetest.AtMost(2))
+rec.ExpectNoSelfLoop(t, key)
+```
+
+## Limits
+
+- `Managers` comes from `metadata.managedFields` timestamps, which have 1-second resolution. A second write by the same manager within the same second is not attributed. Caches using `TransformStripManagedFields` get no managers.
+- Objects without `metadata.generation` (e.g. ConfigMap) leave `Changed` empty for data changes: spec and status can't be told apart cheaply.
+- `Apply` (server-side apply configurations) through `tr.Client` is not recorded. Only the `FieldManager` guess catches it.
+- With the priority queue (the default), an event arriving while a `RequeueAfter` is pending merges with it, so the requeue is not listed. With the legacy queue the later timer run shows as `Unknown`.
+- `Owns` follows the controller owner reference only. With `builder.MatchEveryOwner`, use `Watches(obj, tr.Handler(handler.EnqueueRequestForOwner(...)))`.
+- Memory is bounded: 16 causes per key, 100k keys, 10 min TTL, 4096 remembered writes (all configurable). `Options.Disabled` turns every wrapper into a pass-through.
+
+Tested with controller-runtime v0.22 – v0.25. The library compiles from v0.21.
+
+## License
+
+Apache License 2.0. See [LICENSE](LICENSE).
