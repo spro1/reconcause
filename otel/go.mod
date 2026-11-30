@@ -3,7 +3,7 @@ module github.com/spro1/reconcause/otel
 go 1.26.0
 
 require (
-	github.com/spro1/reconcause v0.0.0-20261129064842-2ed4de39c057
+	github.com/spro1/reconcause v0.1.0
 	go.opentelemetry.io/otel v1.47.0
 	go.opentelemetry.io/otel/sdk v1.47.0
 	go.opentelemetry.io/otel/trace v1.47.0
