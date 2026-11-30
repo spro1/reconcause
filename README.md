@@ -37,6 +37,7 @@ err := ctrl.NewControllerManagedBy(mgr).
 - Pass your own predicates to `tr.For(...)` / `tr.Owns(...)`, not in a separate `WithPredicates`, because the builder keeps only the last one.
 - Inside Reconcile, `reconcause.From(ctx)` returns the causes.
 - Per-reconcile logs are at `V(1)`. Loop warnings are at `V(0)`.
+- To try it on a real cluster without deploying anything, run [examples/demo](examples/demo).
 
 ## Causes
 

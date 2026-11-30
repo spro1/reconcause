@@ -37,6 +37,7 @@ err := ctrl.NewControllerManagedBy(mgr).
 - 직접 쓰는 predicate는 별도의 `WithPredicates`가 아니라 `tr.For(...)` / `tr.Owns(...)`에 넘기세요. 빌더는 마지막 `WithPredicates`만 남깁니다.
 - Reconcile 안에서 `reconcause.From(ctx)`로 원인을 읽을 수 있습니다.
 - Reconcile마다 남는 로그는 `V(1)`, 루프 경고는 `V(0)`입니다.
+- 배포 없이 실제 클러스터에서 확인하려면 [examples/demo](examples/demo)를 실행하세요.
 
 ## 원인
 
