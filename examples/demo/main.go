@@ -38,7 +38,7 @@ const (
 func main() {
 	var ns, metricsAddr string
 	flag.StringVar(&ns, "namespace", "reconcause-demo", "the only namespace the demo watches and writes")
-	flag.StringVar(&metricsAddr, "metrics-bind-address", ":8080", "metrics endpoint")
+	flag.StringVar(&metricsAddr, "metrics-bind-address", "127.0.0.1:8080", "metrics endpoint (local only by default)")
 	opts := zap.Options{Development: true}
 	opts.BindFlags(flag.CommandLine)
 	flag.Parse()
