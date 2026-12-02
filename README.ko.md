@@ -1,5 +1,9 @@
 # reconcause
 
+[![CI](https://github.com/spro1/reconcause/actions/workflows/ci.yml/badge.svg)](https://github.com/spro1/reconcause/actions/workflows/ci.yml)
+[![Go Reference](https://pkg.go.dev/badge/github.com/spro1/reconcause.svg)](https://pkg.go.dev/github.com/spro1/reconcause)
+[![License](https://img.shields.io/badge/license-Apache--2.0-blue)](LICENSE)
+
 [English](README.md) | **한국어**
 
 [controller-runtime](https://github.com/kubernetes-sigs/controller-runtime) Reconciler에게 **왜 불렸는지** 알려 줍니다. 어떤 오브젝트의 어떤 이벤트였는지, 어느 부분이 바뀌었는지, 누가 바꿨는지, 컨트롤러 자신의 쓰기가 되돌아온 것인지를 로그, Prometheus 메트릭, 테스트 단언으로 보여 줍니다. Reconcile 코드는 고치지 않습니다.
@@ -14,6 +18,14 @@ reconcile loop detected: each reconcile was triggered only by the previous one's
 원인은 관측용입니다. 원인에 따라 Reconcile 로직을 분기하지 마세요. Reconcile은 레벨 트리거로 남아야 합니다.
 
 내부 동작은 [docs/architecture.ko.md](docs/architecture.ko.md)에 있습니다.
+
+## 설치
+
+```sh
+go get github.com/spro1/reconcause
+```
+
+OpenTelemetry 트레이싱은 별도 모듈이다: `go get github.com/spro1/reconcause/otel`.
 
 ## 사용법
 
