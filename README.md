@@ -51,7 +51,7 @@ err := ctrl.NewControllerManagedBy(mgr).
 
 `Self` is true when the event's resourceVersion matches a write made through `tr.Client` inside a Reconcile. Only writes that provably produced that resourceVersion count: `Create`, and `Update`/`Patch` of an object that carries a resourceVersion. A write without one (server-side apply, unconditional update) cannot be told apart from a no-op, so it is not recorded. For those, and when not using the client wrapper, set `Options.FieldManager`: a change made only by that manager is marked `Self` with `SelfGuess`.
 
-A **loop** is a chain of reconciles where each one was triggered only by the previous one's writes. A single status-write echo is normal and does not count. Two echoes of one run's writes are not a loop either.
+A **loop** is a chain of reconciles where each one was triggered only by the previous one's writes. A single status-write echo is normal and does not count. Two echoes of one run's writes are not a loop either. A run that also has another cause (for example a status update by another controller coalesced into it) ends the chain, and counting starts again at the next self-only run.
 
 ## Metrics
 
@@ -79,7 +79,7 @@ Set `rec.IgnoreRetries = true` to leave conflict retries (runs caused only by `E
 
 ## Limits
 
-- `Managers` comes from `metadata.managedFields` timestamps, which have 1-second resolution. A second write by the same manager within the same second is not attributed. Caches using `TransformStripManagedFields` get no managers.
+- `Managers` comes from `metadata.managedFields` timestamps, which have 1-second resolution. A second write by the same manager within the same second is not attributed. This is common during Deployment rollouts. Caches using `TransformStripManagedFields` get no managers.
 - Objects without `metadata.generation` (e.g. ConfigMap) leave `Changed` empty for data changes: spec and status can't be told apart cheaply.
 - A no-op `Patch` without optimistic lock on a stale object returns the current resourceVersion, which may be another writer's. The match is then rejected when that event's field managers do not include this controller's. The controller's manager name comes from `client.FieldOwner` on the write, `Options.FieldManager`, or the controller's own `Create` responses. The check cannot help when that name is unknown, or when the other write shows no managedFields change (a repeat within the same second). `client.MergeFromWithOptimisticLock` avoids the case entirely.
 - Handlers that enqueue with `AddAfter` record the cause immediately; a run before the delay consumes it and the delayed run shows `Unknown`.

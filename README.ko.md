@@ -51,7 +51,7 @@ err := ctrl.NewControllerManagedBy(mgr).
 
 이벤트의 resourceVersion이 Reconcile 안에서 `tr.Client`로 한 쓰기의 결과와 같으면 `Self`가 true입니다. 그 resourceVersion을 이번 쓰기가 만들었다고 증명할 수 있는 쓰기만 셉니다: `Create`, 그리고 resourceVersion을 가진 오브젝트의 `Update`/`Patch`. resourceVersion 없이 한 쓰기(server-side apply, 무조건 Update)는 아무것도 바꾸지 않은 쓰기와 구별할 수 없어서 기록하지 않습니다. 이런 쓰기를 쓰거나 client 래퍼를 쓰지 않는다면 `Options.FieldManager`를 지정하세요. 그 manager 혼자 바꾼 변경을 `Self`로 표시하고 `SelfGuess`를 붙입니다.
 
-**루프**는 각 Reconcile이 직전 Reconcile의 쓰기만으로 불린 사슬입니다. status 쓰기가 한 번 되돌아오는 것은 정상이라 세지 않습니다. 한 run에서 나온 쓰기 두 개의 메아리가 각각 따로 도는 것도 루프가 아닙니다.
+**루프**는 각 Reconcile이 직전 Reconcile의 쓰기만으로 불린 사슬입니다. status 쓰기가 한 번 되돌아오는 것은 정상이라 세지 않습니다. 한 run에서 나온 쓰기 두 개의 메아리가 각각 따로 도는 것도 루프가 아닙니다. 다른 원인이 함께 섞인 run(예: 다른 컨트롤러의 status 갱신이 합쳐진 run)은 사슬을 끊고, 다음 자기 유발 run부터 다시 셉니다.
 
 ## 메트릭
 
@@ -79,7 +79,7 @@ rec.ExpectNoSelfLoop(t, key)
 
 ## 한계
 
-- `Managers`는 `metadata.managedFields`의 시각으로 알아내는데, 이 시각은 초 단위입니다. 같은 manager가 1초 안에 다시 쓰면 그 쓰기는 귀속되지 않습니다. `TransformStripManagedFields`를 건 캐시에서는 manager 정보가 없습니다.
+- `Managers`는 `metadata.managedFields`의 시각으로 알아내는데, 이 시각은 초 단위입니다. 같은 manager가 1초 안에 다시 쓰면 그 쓰기는 귀속되지 않습니다. Deployment 롤아웃 중에는 흔히 일어납니다. `TransformStripManagedFields`를 건 캐시에서는 manager 정보가 없습니다.
 - `metadata.generation`이 없는 오브젝트(예: ConfigMap)는 데이터가 바뀌어도 `Changed`가 비어 있습니다. spec과 status를 싸게 구분할 방법이 없습니다.
 - 낙관적 잠금 없이 오래된 오브젝트로 한 `Patch`가 아무것도 바꾸지 않았다면, 현재 resourceVersion을 돌려받는데 이 값은 다른 쓴 쪽의 것일 수 있습니다. 그 이벤트의 변경 manager에 이 컨트롤러의 이름이 없으면 일치를 무시합니다. 컨트롤러의 manager 이름은 쓰기에 넘긴 `client.FieldOwner`, `Options.FieldManager`, 또는 컨트롤러 자신의 `Create` 응답에서 얻습니다. 이름을 모르거나, 다른 쪽 쓰기가 managedFields 변화를 남기지 않았다면(1초 안의 반복 쓰기) 이 확인이 소용없습니다. `client.MergeFromWithOptimisticLock`을 쓰면 이 경우가 아예 생기지 않습니다.
 - `AddAfter`로 큐에 넣는 핸들러는 원인을 즉시 기록합니다. 지연 시간 전에 돈 run이 그 원인을 소비하고, 지연된 run은 `Unknown`으로 보입니다.
