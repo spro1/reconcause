@@ -2,6 +2,7 @@ package reconcause
 
 import (
 	"fmt"
+	"slices"
 	"sync/atomic"
 
 	"k8s.io/apimachinery/pkg/api/meta"
@@ -73,7 +74,7 @@ func ownerKeys(gk schema.GroupKind, namespaced func() bool) func(old, obj client
 			if !namespaced() { // same as handler.EnqueueRequestForOwner for root-scoped owners
 				r.Namespace = ""
 			}
-			if !containsReq(out, r) {
+			if !slices.Contains(out, r) {
 				out = append(out, r)
 			}
 		}
@@ -90,15 +91,6 @@ func controllerOwner(obj client.Object, gk schema.GroupKind) (reconcile.Request,
 		return reconcile.Request{}, false
 	}
 	return reconcile.Request{NamespacedName: types.NamespacedName{Namespace: obj.GetNamespace(), Name: ref.Name}}, true
-}
-
-func containsReq(rs []reconcile.Request, r reconcile.Request) bool {
-	for _, x := range rs {
-		if x == r {
-			return true
-		}
-	}
-	return false
 }
 
 func (t *Tracker) withRecorder(preds []predicate.Predicate, keys func(old, obj client.Object) []reconcile.Request) builder.Predicates {
